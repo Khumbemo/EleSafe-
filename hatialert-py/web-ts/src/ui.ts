@@ -86,6 +86,7 @@ export function incidentItem(i: Incident, where = ""): HTMLAnchorElement {
     sevPill(i.severity, i.severity_label),
     h("div", { class: "meta" },
       h("span", { class: `status st-${i.status}` }, i.status_label),
+      i.source === "sms" && h("span", { class: "tag sms", title: "Reported by text message" }, "SMS"),
       h("span", null, ago(i.created_at)),
       h("span", { class: "mono ref" }, i.ref)));
 }

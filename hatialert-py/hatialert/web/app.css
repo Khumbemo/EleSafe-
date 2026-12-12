@@ -174,6 +174,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); outline
 .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .tag { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 6px; font-size: 0.78rem; font-weight: 700; background: var(--sunken); color: var(--muted); white-space: nowrap; }
 .tag.me { background: var(--accent-soft); color: var(--accent); }
+.tag.sms { background: var(--accent-soft); color: var(--accent); letter-spacing: 0.04em; }
+.tag.warn { background: var(--high-soft); color: var(--high); }
+.tag.alarm { background: var(--crit-soft); color: var(--crit); }
 
 /* severity */
 .sev { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; white-space: nowrap; }
@@ -419,6 +422,7 @@ a.item:hover { background: var(--sunken); }
 .pp-actions { gap: 8px; padding-top: 8px; }
 .pp-actions select { width: auto; min-height: 34px; padding: 4px 8px; }
 .bigpin { font-size: 2rem; font-weight: 700; letter-spacing: 0.2em; margin: 4px 0; }
+.devkey { font-size: 1rem; font-weight: 700; margin: 4px 0; overflow-wrap: anywhere; user-select: all; }
 .msgtext { background: var(--sunken); padding: 10px 12px; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 details > summary { cursor: pointer; font-weight: 700; color: var(--accent); }
 input[type="search"] { width: 100%; min-height: 46px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); }

@@ -21,15 +21,15 @@ import hashlib
 import hmac
 import secrets
 
-from . import domain, geo
+from . import domain, geo, inbound
 from .security import new_token, verify_pin
 from .store import DEMO_ACCOUNTS, Store, now_ms
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, message: str, field: str | None = None):
+    def __init__(self, status: int, message: str, field: str | None = None, headers: dict | None = None):
         super().__init__(message)
-        self.status, self.message, self.field = status, message, field
+        self.status, self.message, self.field, self.headers = status, message, field, headers or {}
 
 
 ROUTES: list[tuple[str, re.Pattern, str, str | None]] = []
@@ -43,6 +43,11 @@ def route(method: str, pattern: str, auth: str | None = "user"):
         return fn
 
     return deco
+
+
+# Routes that get the raw request instead of a parsed JSON body:
+# data = {"raw": bytes or str, "headers": {lower-case name: value}}.
+RAW_ROUTES = {"post_sms_inbound", "get_device_state"}
 
 
 # -- input helpers -------------------------------------------------------
@@ -157,19 +162,31 @@ OTP_PER_IP_HOUR = 10
 REPORTS_PER_HOUR = {"villager": 20, "guard": 100, "officer": 100}
 ALERTS_PER_HOUR = 30
 UPLOAD_BYTES_PER_DAY = 60_000_000
+# Warning devices (sirens, lights) and SMS reports
+DEVICE_POLL_S = 30           # how often a device should ask (sent to it in every answer)
+DEVICE_MIN_POLL_MS = 10_000  # faster than this gets 429 + Retry-After
+DEVICE_TOKEN_PREFIX = "hd_"  # device keys look like hd_<43 random characters>; user sessions never do
+SMS_DUPLICATE_MS = 10 * 60_000  # the same text from the same number within this is a resend
+SMS_HELP_PER_HOUR = 3        # "how to report" replies per number per hour
 MUST_CHANGE_ALLOWED = {"get_meta", "get_me", "post_logout", "post_pin", "post_logout_all"}
 
 
 class App:
-    def __init__(self, store: Store, clock=now_ms, demo: bool = True, sms=None, system=None, wake=None):
+    def __init__(self, store: Store, clock=now_ms, demo: bool = True, sms=None, system=None, wake=None, inbound_sms=None):
         self.store, self.clock, self.demo = store, clock, demo
         self.wake = wake or (lambda: None)  # tells the SMS sender there is new mail
         self.sms = sms or NoSms()
+        self.inbound = inbound_sms or inbound.NoInbound()
         self.system = system or (lambda: {})  # server adds backup info
         self.secret = secrets.token_bytes(32)  # keys one-time-code hashes
 
     # -- dispatch --------------------------------------------------------
     def handle(self, method: str, path: str, query: str = "", body=b"", headers=None):
+        """(status, content_type, body)."""
+        return self.handle_full(method, path, query, body, headers)[:3]
+
+    def handle_full(self, method: str, path: str, query: str = "", body=b"", headers=None):
+        """(status, content_type, body, extra response headers), e.g. Retry-After."""
         headers = {k.lower(): v for k, v in (headers or {}).items()}
         q = {k: v[-1] for k, v in parse_qs(query or "").items()}
         try:
@@ -178,19 +195,22 @@ class App:
                 if not match or m != method:
                     continue
                 self.ip = headers.get("x-hatialert-client") or "local"
-                user = self._auth(headers, auth)
-                if user and user["must_change_pin"] and auth is not None and name not in MUST_CHANGE_ALLOWED:
-                    raise ApiError(403, "Choose a new PIN first.", "pin")
-                data = self._body(body) if method in ("POST", "PATCH", "PUT") else {}
+                if name in RAW_ROUTES:  # devices and the SMS provider: their own checks, no user session
+                    user, data = None, {"raw": body, "headers": headers}
+                else:
+                    user = self._auth(headers, auth)
+                    if user and user["must_change_pin"] and auth is not None and name not in MUST_CHANGE_ALLOWED:
+                        raise ApiError(403, "Choose a new PIN first.", "pin")
+                    data = self._body(body) if method in ("POST", "PATCH", "PUT") else {}
                 result = getattr(self, name)(user, data, q, *match.groups())
                 if isinstance(result, tuple):  # (content_type, text)
-                    return 200, result[0], result[1]
-                return 200, "application/json", json.dumps(result)
+                    return 200, result[0], result[1], {}
+                return 200, "application/json", json.dumps(result), {}
             if any(p.match(path) for _, p, _, _ in ROUTES):
                 raise ApiError(405, "Method not allowed.")
             raise ApiError(404, "Not found.")
         except ApiError as e:
-            return e.status, "application/json", json.dumps({"error": e.message, "field": e.field})
+            return e.status, "application/json", json.dumps({"error": e.message, "field": e.field}), e.headers
 
     def handle_json(self, method, path, query, body, auth_header):
         """Bridge for the Pyodide preview: strings in, one JSON string out."""
@@ -277,7 +297,10 @@ class App:
             open=row["status"] in domain.OPEN_STATUSES,
             sample=bool(row["sample"]),
             mine=mine,
+            source=row["source"],
         )
+        if staff and row["source"] == "sms":
+            out["sms_from"] = row["sms_from"]  # the sender's number: forest staff only
         atts = self.store.attachments(row["id"])
         # Photos can show injured people or homes: only the reporter and staff see them.
         out["attachments"] = [
@@ -522,6 +545,15 @@ class App:
         now = self.clock()
         if self.store.count_since("incidents", "reporter_id", user["id"], now - domain.HOUR_MS) >= REPORTS_PER_HOUR[user["role"]]:
             raise ApiError(429, "You've sent a lot of reports in the last hour. Wait a little, or phone the forest office if it's urgent.")
+        record = self._incident_record(data)
+        record["client_id"] = client_id
+        media = _media_list(data.get("attachments"))
+        self._upload_quota(user, sum(len(b) for _, _, b in media), now)
+        iid = self.store.add_incident(record, user["id"], now, media=media)
+        return self.get_incident(user, {}, {}, iid)
+
+    def _incident_record(self, data):
+        """Check a report (from the app or an SMS) and work out its severity and position."""
         kind = data.get("type")
         if kind not in domain.INCIDENT_TYPES:
             raise ApiError(400, "Choose what happened.", "type")
@@ -556,12 +588,8 @@ class App:
             "lng": lng,
             "place": _text(data, "place", 120),
             "description": _text(data, "description", domain.LIMITS["description"]),
-            "client_id": client_id,
         }
-        media = _media_list(data.get("attachments"))
-        self._upload_quota(user, sum(len(b) for _, _, b in media), now)
-        iid = self.store.add_incident(record, user["id"], now, media=media)
-        return self.get_incident(user, {}, {}, iid)
+        return record
 
     @route("POST", r"/api/incidents/(\d+)/attachments")
     def post_attachment(self, user, data, q, iid):
@@ -972,6 +1000,189 @@ class App:
         self.store.audit(user["id"], "village_import", f"added {added}, updated {updated}, skipped {len(errors)}", now)
         return {"added": added, "updated": updated, "skipped_lines": errors[:50], "skipped": len(errors)}
 
+
+    # -- warning devices (sirens, lights, speakers) ----------------------------
+    @staticmethod
+    def _device_hash(token: str) -> str:
+        # Device keys are 32 random bytes, so one SHA-256 is enough (no slow hash needed).
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def _new_device_token(self) -> tuple[str, str]:
+        token = DEVICE_TOKEN_PREFIX + secrets.token_urlsafe(32)
+        return token, self._device_hash(token)
+
+    def _device_alarm(self, village, now, warnings=None):
+        """The active warning for a village, by the same rule as the Home screen
+        (latest warning within 24 h, unless an all-clear came after it)."""
+        warnings = self._active_warnings(now) if warnings is None else warnings
+        return warnings.get(village)
+
+    def device_view(self, d, now, warnings=None):
+        a = self._device_alarm(d["village"], now, warnings)
+        return {"id": d["id"], "name": d["name"], "village": d["village"], "active": bool(d["active"]),
+                "created_at": d["created_at"], "last_seen_at": d["last_seen_at"], "last_ip": d["last_ip"],
+                "firmware": d["firmware"], "alarm": bool(a and d["active"])}
+
+    def _device(self, did):
+        d = self.store.device(int(did))
+        if not d:
+            raise ApiError(404, "No such device.")
+        return d
+
+    @route("GET", "/api/devices", auth="officer")
+    def get_devices(self, user, data, q):
+        now = self.clock()
+        warnings = self._active_warnings(now)
+        return {"devices": [self.device_view(d, now, warnings) for d in self.store.devices()],
+                "poll_seconds": DEVICE_POLL_S, "state_path": "/api/device/state"}
+
+    @route("POST", "/api/devices", auth="officer")
+    def post_device(self, user, data, q):
+        name = _text(data, "name", 60, required=True)
+        village = self._village(data)
+        token, digest = self._new_device_token()
+        now = self.clock()
+        did = self.store.add_device(name, village, digest, now)
+        self.store.audit(user["id"], "device_add", f"{name} ({village})", now)
+        # The key is shown this once; only its hash is kept.
+        return {"device": self.device_view(self.store.device(did), now), "token": token}
+
+    @route("PATCH", r"/api/devices/(\d+)", auth="officer")
+    def patch_device(self, user, data, q, did):
+        d = self._device(did)
+        fields = {}
+        if "name" in data:
+            fields["name"] = _text(data, "name", 60, required=True)
+        if "village" in data:
+            fields["village"] = self._village(data)
+        if "active" in data:
+            fields["active"] = bool(data["active"])
+        self.store.update_device(d["id"], fields)
+        now = self.clock()
+        self.store.audit(user["id"], "device_update", f"{d['name']}: " + ", ".join(f"{k}={v}" for k, v in fields.items()), now)
+        return self.device_view(self.store.device(d["id"]), now)
+
+    @route("POST", r"/api/devices/(\d+)/rotate", auth="officer")
+    def post_device_rotate(self, user, data, q, did):
+        d = self._device(did)
+        token, digest = self._new_device_token()
+        self.store.update_device(d["id"], {"token_hash": digest})
+        now = self.clock()
+        self.store.audit(user["id"], "device_new_key", f"{d['name']} ({d['village']})", now)
+        return {"device": self.device_view(self.store.device(d["id"]), now), "token": token}
+
+    @route("DELETE", r"/api/devices/(\d+)", auth="officer")
+    def delete_device(self, user, data, q, did):
+        d = self._device(did)
+        self.store.delete_device(d["id"])
+        self.store.audit(user["id"], "device_delete", f"{d['name']} ({d['village']})", self.clock())
+        return {"ok": True}
+
+    @route("GET", "/api/device/state", auth=None)
+    def get_device_state(self, user, data, q):
+        """Polled by a siren or light. Authorization: Bearer <device key>.
+        A small JSON answer a microcontroller can read."""
+        headers = data["headers"]
+        token = headers.get("authorization", "").removeprefix("Bearer ").strip()
+        d = self.store.device_by_hash(self._device_hash(token)) if token.startswith(DEVICE_TOKEN_PREFIX) else None
+        if not d:
+            raise ApiError(401, "Unknown device key.")
+        if not d["active"]:
+            raise ApiError(403, "This device is switched off.")
+        now = self.clock()
+        if d["last_seen_at"] and now - d["last_seen_at"] < DEVICE_MIN_POLL_MS:
+            wait = -(-(DEVICE_MIN_POLL_MS - (now - d["last_seen_at"])) // 1000)
+            raise ApiError(429, f"Ask at most every {DEVICE_MIN_POLL_MS // 1000} s.", headers={"Retry-After": str(wait)})
+        firmware = re.sub(r"[^\x20-\x7e]", "", headers.get("x-hatialert-firmware") or q.get("fw") or "")[:40]
+        self.store.update_device(d["id"], {"last_seen_at": now, "last_ip": self.ip[:64], "firmware": firmware or d["firmware"]})
+        a = self._device_alarm(d["village"], now)
+        out = {"village": d["village"], "alarm": bool(a), "level": a["level"] if a else None,
+               "alert_id": a["id"] if a else None, "message": a["message"][:80] if a else "",
+               "sent_at": a["sent_at"] if a else None, "until": a["sent_at"] + domain.DAY_MS if a else None,
+               "poll_seconds": DEVICE_POLL_S}
+        return "application/json", json.dumps(out, separators=(",", ":"))
+
+    # -- reports by text message (SMS) -------------------------------------------
+    def _inbound_fields(self, data, q):
+        raw = data["raw"]
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "replace")
+        ctype = data["headers"].get("content-type", "").lower()
+        fields = dict(q)
+        if "json" in ctype or raw.lstrip().startswith("{"):
+            try:
+                body = json.loads(raw) if raw.strip() else {}
+            except ValueError:
+                raise ApiError(400, "Request body must be JSON or form fields.")
+            if not isinstance(body, dict):
+                raise ApiError(400, "Request body must be a JSON object.")
+            fields.update({k: v for k, v in body.items() if isinstance(v, (str, int))})
+        else:
+            fields.update({k: v[-1] for k, v in parse_qs(raw, keep_blank_values=True).items()})
+        fields.pop("secret", None)
+        return fields
+
+    @route("POST", inbound.PATH, auth=None)
+    def post_sms_inbound(self, user, data, q):
+        """Webhook for the SMS provider: one received text per request."""
+        cfg = self.inbound
+        if not cfg.enabled:
+            raise ApiError(404, "Not found.")
+        given = data["headers"].get(inbound.SECRET_HEADER.lower()) or q.get("secret") or ""
+        if not hmac.compare_digest(str(given).encode(), cfg.secret.encode()):
+            raise ApiError(403, "Wrong or missing secret.")
+        fields = self._inbound_fields(data, q)
+        sender, text = fields.get(cfg.from_field), str(fields.get(cfg.text_field) or "")[:1000]
+        if sender in (None, ""):
+            raise ApiError(400, f"No sender number in field '{cfg.from_field}'.", cfg.from_field)
+        try:
+            phone = normalize_phone(sender)
+        except ApiError:
+            raise ApiError(400, "The sender is not a 10-digit Indian mobile number.", cfg.from_field)
+        now = self.clock()
+        digest = hashlib.sha256(inbound.normalize_text(text).encode()).hexdigest()
+        # A provider that didn't get our answer sends the same text again: do nothing twice.
+        dup = self.store.sms_inbound_since(phone, now - SMS_DUPLICATE_MS, text_hash=digest, results=("report", "help"))
+        if dup:
+            row = self.store.incident(dup[0]["incident_id"]) if dup[0]["incident_id"] else None
+            return {"ok": True, "result": "duplicate", "ref": domain.reference(row["id"], row["created_at"]) if row else None}
+        found = self.store.user_by_phone(phone)
+        reporter = found if found and found["active"] else None
+        villages = [v["name"] for v in self.store.villages()]
+        parsed = inbound.parse(text, villages)
+        if not parsed["ok"]:
+            if len(self.store.sms_inbound_since(phone, now - domain.HOUR_MS, results=("help",))) >= SMS_HELP_PER_HOUR:
+                self.store.add_sms_inbound(phone, digest, "limited", None, now)
+                return {"ok": True, "result": "limited"}
+            examples = ([reporter["village"]] if reporter and reporter["village"] in villages else []) + villages[:2]
+            self._reply(phone, inbound.help_text(examples), reporter, now)
+            self.store.add_sms_inbound(phone, digest, "help", None, now)
+            return {"ok": True, "result": "help", "reason": parsed["reason"]}
+        # The same hourly limit as reports from the app: per account, or per number when unregistered.
+        role = reporter["role"] if reporter else "villager"
+        sent = (self.store.count_since("incidents", "reporter_id", reporter["id"], now - domain.HOUR_MS) if reporter
+                else self.store.count_sms_reports_since(phone, now - domain.HOUR_MS))
+        if sent >= REPORTS_PER_HOUR[role]:
+            self.store.add_sms_inbound(phone, digest, "limited", None, now)
+            return {"ok": True, "result": "limited"}
+        body = {"type": parsed["type"], "village": parsed["village"],
+                "description": ("Reported by SMS: " + " ".join(text.split()))[:domain.LIMITS["description"]]}
+        if parsed["herd_size"] is not None:
+            body["herd_size"] = parsed["herd_size"]
+        record = self._incident_record(body)  # position: the village itself
+        record.update(source="sms", sms_from=phone)
+        iid = self.store.add_incident(record, reporter["id"] if reporter else None, now)
+        ref = domain.reference(iid, now)
+        self._reply(phone, inbound.received_text(ref, parsed["village"]), reporter, now)
+        self.store.add_sms_inbound(phone, digest, "report", iid, now)
+        return {"ok": True, "result": "report", "ref": ref, "incident_id": iid, "registered": bool(reporter)}
+
+    def _reply(self, phone, text, reporter, now):
+        status = "queued" if self.sms.enabled else "manual"
+        self.store.queue_messages([("reply", phone, text, status, None, reporter["id"] if reporter else None, "", now)])
+        if status == "queued":
+            self.wake()
+
     # -- admin: messages and system ------------------------------------------
     @route("GET", "/api/outbox", auth="officer")
     def get_outbox(self, user, data, q):
@@ -987,7 +1198,10 @@ class App:
             b["counts"][m["status"]] = b["counts"].get(m["status"], 0) + 1
             b["recipients"].append({"id": m["id"], "name": m["user_name"], "village": m["user_village"],
                                     "phone": m["phone"], "status": m["status"], "error": m["error"]})
-        return {"mode": self.sms.mode if self.sms.enabled else "manual", "batches": sorted(batches.values(), key=lambda b: -b["sent_at"])}
+        replies = [{"id": m["id"], "phone": m["phone"], "name": m["user_name"], "text": m["body"], "status": m["status"],
+                    "error": m["error"], "created_at": m["created_at"]} for m in self.store.reply_messages()]
+        return {"mode": self.sms.mode if self.sms.enabled else "manual", "batches": sorted(batches.values(), key=lambda b: -b["sent_at"]),
+                "replies": replies}
 
     @route("POST", "/api/outbox/mark", auth="officer")
     def post_outbox_mark(self, user, data, q):
@@ -1004,6 +1218,10 @@ class App:
 
     @route("GET", "/api/admin/status", auth="officer")
     def get_admin_status(self, user, data, q):
+        inbound_status = {"enabled": self.inbound.enabled, "path": inbound.PATH, "header": inbound.SECRET_HEADER,
+                          "from_field": self.inbound.from_field, "text_field": self.inbound.text_field,
+                          **self.store.sms_inbound_stats(self.clock() - domain.DAY_MS)}
         return {"sms": {"enabled": self.sms.enabled, "mode": self.sms.mode if self.sms.enabled else "manual", "host": self.sms.host},
+                "sms_inbound": inbound_status,
                 "storage": self.store.sizes(), "outbox": self.store.outbox_counts(), "system": self.system(),
                 "audit": [{"action": a["action"], "detail": a["detail"], "by": a["user_name"], "at": a["at"]} for a in self.store.audit_log()]}

@@ -10,6 +10,8 @@ export type AlertLevel = "warning" | "info" | "all_clear";
 export type Direction = "N" | "NE" | "E" | "SE" | "S" | "SW" | "W" | "NW";
 export type MediaKind = "photo" | "voice";
 export type MessageStatus = "queued" | "sent" | "failed" | "manual";
+/** How a report reached the server: the app, or a text message (SMS). */
+export type IncidentSource = "app" | "sms";
 
 /** App.user_view */
 export interface User {
@@ -101,6 +103,9 @@ export interface Incident {
   open: boolean;
   sample: boolean;
   mine: boolean;
+  source: IncidentSource;
+  /** The sender's number of an SMS report; forest staff only. */
+  sms_from?: string | null;
   attachments: AttachmentInfo[];
   attachments_hidden: number;
   /** Only for the reporter and forest staff. */
@@ -308,15 +313,64 @@ export interface OutboxBatch {
   recipients: OutboxRecipient[];
 }
 
+/** Answers to reports sent by SMS (outbox kind "reply"). */
+export interface OutboxReply {
+  id: number;
+  phone: string;
+  name: string | null;
+  text: string;
+  status: MessageStatus;
+  error: string | null;
+  created_at: number;
+}
+
 /** GET /api/outbox */
 export interface Outbox {
   mode: string;
   batches: OutboxBatch[];
+  replies: OutboxReply[];
+}
+
+/** App.device_view: a siren or light in a village (GET /api/devices) */
+export interface Device {
+  id: number;
+  name: string;
+  village: string;
+  active: boolean;
+  created_at: number;
+  last_seen_at: number | null;
+  last_ip: string;
+  firmware: string;
+  /** An active warning for its village right now (and the device is on). */
+  alarm: boolean;
+}
+
+/** GET /api/devices */
+export interface DeviceList {
+  devices: Device[];
+  poll_seconds: number;
+  state_path: string;
+}
+
+/** POST /api/devices and /api/devices/:id/rotate: the key, shown once. */
+export interface DeviceKey {
+  device: Device;
+  token: string;
 }
 
 /** GET /api/admin/status */
 export interface AdminStatus {
   sms: { enabled: boolean; mode: string; host: string | null };
+  /** Reports by SMS: the provider's webhook (the secret is never sent). */
+  sms_inbound: {
+    enabled: boolean;
+    path: string;
+    header: string;
+    from_field: string;
+    text_field: string;
+    received_24h: number;
+    last_at: number | null;
+  };
   storage: { db_bytes: number; media_bytes: number; users: number; incidents: number };
   outbox: Partial<Record<MessageStatus, number>>;
   system: {

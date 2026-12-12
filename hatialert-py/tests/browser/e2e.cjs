@@ -90,6 +90,44 @@ const BASE = process.argv[2]; const SHOTS = process.argv[3];
   if (SHOTS) await p.screenshot({ path: SHOTS + '/6-guide.png', fullPage: true });
   await step('profile radius', async () => { await p.goto(BASE + (process.env.PREVIEW ? 'test.html' : '') + '#/more'); await p.selectOption('#prof-radius', '10'); await p.click('#prof button[type=submit]'); await p.waitForSelector('text=Saved'); });
   await step('remove sample data', async () => { await p.goto(BASE + (process.env.PREVIEW ? 'test.html' : '') + '#/home'); await p.click('[data-ask]'); await p.click('[data-yes]'); await p.waitForSelector('text=Sample data removed'); });
+  if (!process.env.PREVIEW) {
+    // Warning devices (sirens, lights): officer adds one; its key is shown once.
+    let key;
+    await step('devices: add one, key shown once', async () => {
+      await p.goto(BASE + '#/admin/devices'); await p.waitForSelector('#dev-add');
+      await p.fill('#dev-add input[name=name]', 'Siren at Ralan church'); await p.selectOption('#dev-add select[name=village]', 'Ralan');
+      await p.click('#dev-add button[type=submit]'); await p.waitForSelector('#dev-token');
+      key = (await p.innerText('#dev-token')).trim(); if (!/^hd_[\w-]{40,}$/.test(key)) throw Error('key ' + key);
+      const t = await p.innerText('#dev-list'); if (!/Siren at Ralan church/.test(t) || !/Never connected/.test(t)) throw Error(t.slice(0, 200));
+      if (SHOTS) await p.screenshot({ path: SHOTS + '/8-devices.png', fullPage: true });
+      await p.reload(); await p.waitForSelector('#dev-list'); if (await p.$('#dev-token')) throw Error('key shown again');
+      if ((await p.innerText('#admin-body')).includes(key)) throw Error('key in page after reload');
+    });
+    await step('devices: a device polls; list shows it seen and sounding', async () => {
+      const r = await fetch(BASE + 'api/device/state', { headers: { Authorization: 'Bearer ' + key, 'X-HatiAlert-Firmware': 'e2e/1' } });
+      const st = await r.json(); if (r.status !== 200 || st.village !== 'Ralan' || typeof st.alarm !== 'boolean' || st.poll_seconds !== 30) throw Error(JSON.stringify(st));
+      const again = await fetch(BASE + 'api/device/state', { headers: { Authorization: 'Bearer ' + key } }); if (again.status !== 429 || !again.headers.get('retry-after')) throw Error('no rate limit ' + again.status);
+      await p.goto(BASE + '#/admin/system'); await p.goto(BASE + '#/admin/devices'); await p.waitForSelector('#dev-list .item');
+      const t = await p.innerText('#dev-list'); if (!/Last seen just now/.test(t) || !/e2e\/1/.test(t)) throw Error(t.slice(0, 200));
+    });
+    // Reports by SMS: the provider posts a received text to the webhook.
+    await step('SMS report shows in cases with the SMS badge and number', async () => {
+      const post = (secret) => fetch(BASE + 'api/sms/inbound', { method: 'POST', headers: { 'X-HatiAlert-Secret': secret, 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'from=%2B919811122233&text=HATI+Ralan+3+crop' });
+      if ((await post('wrong')).status !== 403) throw Error('wrong secret accepted');
+      const r = await (await post(process.env.SMS_SECRET)).json(); if (r.result !== 'report' || !/^HA-/.test(r.ref)) throw Error(JSON.stringify(r));
+      await p.goto(BASE + '#/cases'); await p.waitForSelector('.item');
+      const item = p.locator('a.item', { hasText: r.ref }); await item.locator('.tag.sms').waitFor();
+      await item.click(); await p.waitForSelector('#act');
+      const t = await text(); if (!/Text message from 9811122233/i.test(t) || !/Reported by SMS: HATI Ralan 3 crop/.test(t) || !/Crop raid/.test(t)) throw Error(t.slice(0, 300));
+      if (SHOTS) await p.screenshot({ path: SHOTS + '/9-sms-case.png', fullPage: true });
+    });
+    await step('SMS reply waits in Messages; System tab shows the webhook', async () => {
+      await p.goto(BASE + '#/admin/messages'); await p.waitForSelector('#replies [data-reply]');
+      const t = await p.innerText('#replies'); if (!/report HA-\d{4}-\d{4} received for Ralan/.test(t) || !/9811122233/.test(t)) throw Error(t.slice(0, 200));
+      await p.goto(BASE + '#/admin/system'); await p.waitForSelector('#sys-inbound');
+      const s = await p.innerText('#sys-inbound'); if (!/^On\./m.test(s) || !s.includes('/api/sms/inbound') || s.includes(process.env.SMS_SECRET)) throw Error(s.slice(0, 200));
+    });
+  }
   await step('desktop layout', async () => { await p.setViewportSize({ width: 1280, height: 860 }); await p.goto(BASE + (process.env.PREVIEW ? 'test.html' : '') + '#/home'); await p.waitForSelector('.map'); const w = await p.evaluate(() => document.documentElement.scrollWidth); if (w > 1280) throw Error('overflow ' + w); });
   if (SHOTS) await p.screenshot({ path: SHOTS + '/7-desktop.png' });
   await step('no horizontal overflow at 400px', async () => { await p.setViewportSize({ width: 400, height: 860 }); for (const r of ['#/home', '#/report', '#/cases', '#/alerts', '#/more', '#/guide']) { await p.goto(BASE + (process.env.PREVIEW ? 'test.html' : '') + r); await p.waitForTimeout(400); const w = await p.evaluate(() => document.documentElement.scrollWidth); if (w > 400) throw Error(r + ' ' + w); } });

@@ -98,7 +98,7 @@ CREATE INDEX IF NOT EXISTS login_attempts_phone ON login_attempts(phone, at);
 CREATE INDEX IF NOT EXISTS login_attempts_ip ON login_attempts(ip, at);
 CREATE TABLE IF NOT EXISTS outbox (
     id INTEGER PRIMARY KEY,
-    kind TEXT NOT NULL,              -- 'alert' or 'otp'
+    kind TEXT NOT NULL,              -- 'alert', 'otp' or 'reply' (answer to an SMS report)
     phone TEXT NOT NULL,
     body TEXT NOT NULL,
     status TEXT NOT NULL,            -- queued, sent, failed, manual
@@ -120,6 +120,26 @@ CREATE TABLE IF NOT EXISTS otps (
     attempts INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (phone, purpose)
 );
+CREATE TABLE IF NOT EXISTS devices (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    village TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,  -- SHA-256 of the device key; the key itself is never stored
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    last_seen_at INTEGER,
+    last_ip TEXT NOT NULL DEFAULT '',
+    firmware TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS sms_inbound (
+    id INTEGER PRIMARY KEY,
+    phone TEXT NOT NULL,
+    text_hash TEXT NOT NULL,         -- SHA-256 of the normalised text, to spot provider resends
+    result TEXT NOT NULL,            -- report, help, limited
+    incident_id INTEGER REFERENCES incidents(id) ON DELETE SET NULL,
+    at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sms_inbound_phone ON sms_inbound(phone, at);
 CREATE TABLE IF NOT EXISTS audit (
     id INTEGER PRIMARY KEY,
     user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -137,6 +157,8 @@ MIGRATIONS = [
     ("users", "sms_alerts", "INTEGER NOT NULL DEFAULT 1"),
     ("sessions", "last_seen", "INTEGER NOT NULL DEFAULT 0"),
     ("incidents", "client_id", "TEXT"),
+    ("incidents", "source", "TEXT NOT NULL DEFAULT 'app'"),  # 'app' or 'sms'
+    ("incidents", "sms_from", "TEXT"),                       # sender's number, for SMS reports
 ]
 
 DEMO_ACCOUNTS = [
@@ -348,7 +370,7 @@ class Store:
             cur = self.db.execute(
                 f"""UPDATE outbox SET status = ?, next_try = 0,
                     sent_at = CASE WHEN ? = 'sent' THEN ? ELSE sent_at END
-                    WHERE kind = 'alert' AND id IN ({qs}) AND status IN ({marks})""",
+                    WHERE kind IN ('alert', 'reply') AND id IN ({qs}) AND status IN ({marks})""",
                 (status, status, at, *ids, *only_from),
             )
             return cur.rowcount
@@ -372,7 +394,15 @@ class Store:
         return self.one(f"SELECT COUNT(*) AS n FROM outbox WHERE {' AND '.join(where)}", args)["n"]
 
     def outbox_counts(self) -> dict:
-        return {r["status"]: r["n"] for r in self.all("SELECT status, COUNT(*) AS n FROM outbox WHERE kind = 'alert' GROUP BY status")}
+        return {r["status"]: r["n"] for r in self.all("SELECT status, COUNT(*) AS n FROM outbox WHERE kind IN ('alert', 'reply') GROUP BY status")}
+
+    def reply_messages(self, limit=50) -> list[dict]:
+        return self.all(
+            """SELECT o.id, o.phone, o.status, o.error, o.sent_at, o.created_at, o.body, u.name AS user_name
+               FROM outbox o LEFT JOIN users u ON u.id = o.user_id
+               WHERE o.kind = 'reply' ORDER BY o.id DESC LIMIT ?""",
+            (limit,),
+        )
 
     def alert_recipients(self, villages) -> list[dict]:
         qs = ",".join("?" * len(villages))
@@ -380,6 +410,50 @@ class Store:
             f"SELECT id, phone, village FROM users WHERE active = 1 AND sms_alerts = 1 AND village IN ({qs}) ORDER BY id",
             villages,
         )
+
+    # -- warning devices (sirens, lights) ------------------------------------
+    def devices(self) -> list[dict]:
+        return self.all("SELECT * FROM devices ORDER BY village COLLATE NOCASE, name COLLATE NOCASE, id")
+
+    def device(self, did) -> dict | None:
+        return self.one("SELECT * FROM devices WHERE id = ?", (did,))
+
+    def device_by_hash(self, token_hash) -> dict | None:
+        return self.one("SELECT * FROM devices WHERE token_hash = ?", (token_hash,))
+
+    def add_device(self, name, village, token_hash, at) -> int:
+        return self.run("INSERT INTO devices (name, village, token_hash, active, created_at) VALUES (?,?,?,1,?)",
+                        (name, village, token_hash, at))
+
+    def update_device(self, did, fields: dict):
+        if fields:
+            fields = {k: int(v) if isinstance(v, bool) else v for k, v in fields.items()}
+            cols = ", ".join(f"{k} = ?" for k in fields)
+            self.run(f"UPDATE devices SET {cols} WHERE id = ?", (*fields.values(), did))
+
+    def delete_device(self, did):
+        self.run("DELETE FROM devices WHERE id = ?", (did,))
+
+    # -- text messages received (SMS reports) --------------------------------
+    def add_sms_inbound(self, phone, text_hash, result, incident_id, at):
+        self.run("INSERT INTO sms_inbound (phone, text_hash, result, incident_id, at) VALUES (?,?,?,?,?)",
+                 (phone, text_hash, result, incident_id, at))
+
+    def sms_inbound_since(self, phone, since, text_hash=None, results=None) -> list[dict]:
+        where, args = ["phone = ?", "at >= ?"], [phone, since]
+        if text_hash is not None:
+            where.append("text_hash = ?"); args.append(text_hash)
+        if results:
+            where.append(f"result IN ({','.join('?' * len(results))})"); args += list(results)
+        return self.all(f"SELECT * FROM sms_inbound WHERE {' AND '.join(where)} ORDER BY id DESC", args)
+
+    def sms_inbound_stats(self, since) -> dict:
+        r = self.one("SELECT COUNT(*) AS n FROM sms_inbound WHERE at >= ?", (since,))
+        last = self.one("SELECT MAX(at) AS at FROM sms_inbound")
+        return {"received_24h": r["n"], "last_at": last["at"]}
+
+    def count_sms_reports_since(self, phone, since) -> int:
+        return self.one("SELECT COUNT(*) AS n FROM incidents WHERE sms_from = ? AND created_at >= ? AND sample = 0", (phone, since))["n"]
 
     # -- audit log and limits ------------------------------------------------
     def audit(self, uid, action, detail, at):
@@ -455,12 +529,12 @@ class Store:
             cur = self.db.execute(
                 """INSERT INTO incidents (type, severity, status, herd_size, casualties, crop_acres,
                    property_inr, heading, village, lat, lng, place, description, reporter_id, sample,
-                   created_at, updated_at, client_id) VALUES (?,?,'reported',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   created_at, updated_at, client_id, source, sms_from) VALUES (?,?,'reported',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     data["type"], data["severity"], data["herd_size"], data["casualties"],
                     data["crop_acres"], data["property_inr"], data["heading"], data["village"],
                     data["lat"], data["lng"], data["place"], data["description"], reporter_id,
-                    sample, at, at, data.get("client_id"),
+                    sample, at, at, data.get("client_id"), data.get("source", "app"), data.get("sms_from"),
                 ),
             )
             iid = cur.lastrowid

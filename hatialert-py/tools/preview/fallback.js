@@ -195,7 +195,8 @@ function createFallbackEngine(SEED, opts = {}) {
     const staff = viewer && STAFF.includes(viewer.role), mine = !!(viewer && r.reporter_id === viewer.id);
     const out = {};
     for (const k of ["id", "type", "severity", "status", "herd_size", "casualties", "crop_acres", "property_inr", "heading", "village", "lat", "lng", "place", "description", "created_at", "updated_at"]) out[k] = r[k];
-    Object.assign(out, { ref: ref(r.id, r.created_at), type_label: TYPES[r.type].label, severity_label: SEVL[r.severity], status_label: STL[r.status], open: OPEN.includes(r.status), sample: !!r.sample, mine });
+    Object.assign(out, { ref: ref(r.id, r.created_at), type_label: TYPES[r.type].label, severity_label: SEVL[r.severity], status_label: STL[r.status], open: OPEN.includes(r.status), sample: !!r.sample, mine, source: r.source || "app" });
+    if (staff && r.source === "sms") out.sms_from = r.sms_from; // SMS reports come only through the Python server
     out.attachments = attsOf(r.id).map((a) => ({ id: a.id, kind: a.kind, mime: a.mime, size: a.size, created_at: a.created_at }));
     out.attachments = staff || mine ? out.attachments : [];
     out.attachments_hidden = staff || mine ? 0 : attsOf(r.id).length;
@@ -323,7 +324,7 @@ function createFallbackEngine(SEED, opts = {}) {
       const files = mediaList(b.attachments);
       quota(u, files.reduce((s, m) => s + m.size, 0), now0);
       const at = now0, id = nextId("incidents");
-      db.incidents.push({ id, ...rec, status: "reported", reporter_id: u.id, sample: 0, created_at: at, updated_at: at, client_id: cid });
+      db.incidents.push({ id, ...rec, status: "reported", reporter_id: u.id, sample: 0, created_at: at, updated_at: at, client_id: cid, source: "app", sms_from: null });
       db.events.push({ id: nextId("events"), incident_id: id, status: "reported", note: "", user_id: u.id, at });
       for (const m of files) addAttachment(id, m, u.id, at);
       return incView(getIncident(id), u, eventsOf(id));

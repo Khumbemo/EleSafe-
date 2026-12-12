@@ -6,7 +6,8 @@
     python -m hatialert backup --db FILE --backup-dir DIR [--keep 14]
     python -m hatialert create-officer --db FILE --phone N --name NAME --village V
 
-SMS settings come from environment variables; see hatialert/sms.py.
+SMS settings come from environment variables; see hatialert/sms.py (sending)
+and hatialert/inbound.py (reports sent by SMS).
 """
 
 import argparse
@@ -18,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .api import App
+from .inbound import InboundConfig
 from .server import serve
 from .sms import SmsConfig, start_worker
 from .store import Store, now_ms
@@ -138,6 +140,9 @@ def main(argv=None):
         print(f"Text messages: {sms.mode} ({sms.host or 'console'})")
     else:
         print("Text messages: not set up; alerts are listed for staff to send by hand (see hatialert/sms.py)")
+    inbound_sms = InboundConfig()
+    if inbound_sms.enabled:
+        print(f"Reports by SMS: on (POST /api/sms/inbound, fields '{inbound_sms.from_field}' and '{inbound_sms.text_field}')")
     if args.backup_dir:
         threading.Thread(target=_backup_loop, args=(store, args.backup_dir, args.backup_hours, args.keep), daemon=True).start()
         print(f"Backups: every {args.backup_hours:g} h to {args.backup_dir}, keeping {args.keep}")
@@ -147,7 +152,7 @@ def main(argv=None):
                             "keep": args.keep, "last_path": _last_backup["path"], "last_at": _last_backup["at"],
                             "error": _last_backup["error"]}}
 
-    app = App(store, demo=not args.no_demo, sms=sms, system=system, wake=wake)
+    app = App(store, demo=not args.no_demo, sms=sms, system=system, wake=wake, inbound_sms=inbound_sms)
     serve(app, args.host, args.port, trust_proxy=args.trust_proxy)
 
 

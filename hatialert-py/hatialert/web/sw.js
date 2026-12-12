@@ -2,7 +2,7 @@
 "use strict";
 (() => {
   // src/sw.ts
-  var VERSION = "hatialert-v5";
+  var VERSION = "hatialert-v6";
   var FONTS = [
     "atkinson-hyperlegible-latin-400-normal",
     "atkinson-hyperlegible-latin-700-normal",
