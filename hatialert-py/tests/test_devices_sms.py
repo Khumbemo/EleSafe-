@@ -453,3 +453,16 @@ class MigrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SenderNumberFormatTest(unittest.TestCase):
+    """SMS gateways send the sender's number in several formats; all mean the same phone."""
+
+    def test_formats_gateways_send(self):
+        from hatialert.api import ApiError, normalize_phone
+        for raw in ("9876543210", "+919876543210", "919876543210", "+91 98765 43210",
+                    "09876543210", "0091 9876543210", "+91-98765-43210"):
+            self.assertEqual(normalize_phone(raw), "9876543210", raw)
+        for bad in ("98765", "00919876543", "+1 415 555 0100", "5876543210"):
+            with self.assertRaises(ApiError, msg=bad):
+                normalize_phone(bad)

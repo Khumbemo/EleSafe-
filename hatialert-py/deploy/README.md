@@ -239,9 +239,10 @@ URL"; MSG91, Gupshup, Kaleyra, Textlocal and others offer it).
 3. Give it the secret, either way:
    - **Header (better):** a custom header `X-HatiAlert-Secret: <secret>`.
    - **In the address**, if the provider can't add headers:
-     `https://<your domain>/api/sms/inbound?secret=<secret>`. HatiAlert hides
-     it in its own log, but Caddy's access log (`docker compose logs caddy`)
-     records full addresses, so keep those logs private or use the header.
+     `https://<your domain>/api/sms/inbound?secret=<secret>`. HatiAlert's log
+     and Caddy's logs (the Caddyfile replaces it with `REDACTED`) hide it, but
+     the provider's own systems and dashboards may show the full address, so
+     prefer the header where the provider offers one.
 4. Field names: look at the provider's example of a forwarded message. Set
    `HATIALERT_SMS_INBOUND_FROM` to the field with the sender's number
    (default `from`; e.g. `sender`, `mobile`, `msisdn`) and

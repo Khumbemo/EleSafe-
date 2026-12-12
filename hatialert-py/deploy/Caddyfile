@@ -9,6 +9,20 @@
 {
 	email {$ACME_EMAIL}
 
+	# Caddy's own log (errors, e.g. when the app is down) also records request
+	# addresses: replace an inbound-SMS secret passed as ?secret=... there too.
+	log default {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					replace secret REDACTED
+				}
+			}
+		}
+	}
+
 	# Only if Caddy itself sits behind another proxy or load balancer: list
 	# that proxy's addresses so Caddy passes on the real client address.
 	# servers {
@@ -42,8 +56,18 @@
 	# phone by its own address and clients cannot fake one.
 	reverse_proxy {$HATIALERT_UPSTREAM:127.0.0.1:8000}
 
+	# Access log as JSON. An SMS provider that can only pass the inbound-SMS
+	# secret in the URL (?secret=...) would otherwise write it into this log,
+	# so its value is replaced; the X-HatiAlert-Secret header is never logged.
 	log {
 		output stdout
-		format json
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					replace secret REDACTED
+				}
+			}
+		}
 	}
 }

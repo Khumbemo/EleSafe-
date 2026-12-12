@@ -135,6 +135,8 @@ def _media_list(items, existing=None):
 
 def normalize_phone(raw) -> str:
     digits = re.sub(r"\D", "", str(raw or ""))
+    if len(digits) == 14 and digits.startswith("0091"):  # international dialling form some SMS gateways send
+        digits = digits[2:]
     if len(digits) == 12 and digits.startswith("91"):
         digits = digits[2:]
     if len(digits) == 11 and digits.startswith("0"):
