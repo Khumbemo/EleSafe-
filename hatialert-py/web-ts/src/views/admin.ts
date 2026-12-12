@@ -1,9 +1,9 @@
-/* Admin for forest officers: people, villages, text messages, system. */
+/* Admin for forest officers: people, villages, warning devices, text messages, system. */
 import { api } from "../api";
 import { $, fill, h } from "../dom";
 import { icon } from "../icons";
 import { me, state } from "../state";
-import type { AdminStatus, AdminUser, AdminVillage, Meta, MessageStatus, Outbox, PinReset, Role, VillageImport } from "../types";
+import type { AdminStatus, AdminUser, AdminVillage, Device, DeviceKey, DeviceList, Meta, MessageStatus, Outbox, PinReset, Role, VillageImport } from "../types";
 import { shell, showErrors, toast } from "../ui";
 import { ago, asErr, plural, roleName } from "../util";
 import { copy } from "./dashboard";
@@ -13,7 +13,7 @@ const roleOpts = (cur: string) => ROLES.map((r) => h("option", { value: r, selec
 
 export async function viewAdmin(tab = "people"): Promise<void> {
   if (me().role !== "officer") { location.hash = "#/home"; return; }
-  const tabs: [string, string][] = [["people", "People"], ["villages", "Villages"], ["messages", "Messages"], ["system", "System"]];
+  const tabs: [string, string][] = [["people", "People"], ["villages", "Villages"], ["devices", "Devices"], ["messages", "Messages"], ["system", "System"]];
   const body = h("div", { id: "admin-body", class: "stack" }, h("p", { class: "muted" }, "Loading…"));
   shell("more",
     h("div", { class: "pagehead" }, h("a", { class: "small", href: "#/more" }, "← More"), h("h1", null, "Admin")),
@@ -21,6 +21,7 @@ export async function viewAdmin(tab = "people"): Promise<void> {
     body);
   try {
     if (tab === "villages") await adminVillages(body);
+    else if (tab === "devices") await adminDevices(body);
     else if (tab === "messages") await adminMessages(body);
     else if (tab === "system") await adminSystem(body);
     else await adminPeople(body);
@@ -155,6 +156,102 @@ async function adminVillages(body: HTMLElement): Promise<void> {
   };
 }
 
+/* Sirens, lights and speakers in villages. Each asks the server every
+   poll_seconds with its own key and sounds while its village has an active
+   elephant warning. A key is shown once, when it is made. */
+const STALE_MS = 10 * 60_000;
+
+async function adminDevices(body: HTMLElement, shown?: { name: string; token: string }): Promise<void> {
+  const list = await api<DeviceList>("GET", "/api/devices");
+  const tag = (text: string, cls = "") => h("span", { class: `tag ${cls}`.trim() }, text);
+  const villageSelect = (cur: string) => h("select", { name: "village" }, state.meta.villages.map((v) => h("option", { value: v.name, selected: v.name === cur }, v.name)));
+  const nameInput = (value = "") => h("input", { name: "name", type: "text", maxlength: 60, value, placeholder: "e.g. Siren at the church" });
+  const seen = (d: Device) => {
+    if (!d.last_seen_at) return tag("Never connected", "warn");
+    const text = `Last seen ${ago(d.last_seen_at)}`;
+    return d.active && Date.now() - d.last_seen_at > STALE_MS ? tag(text, "warn") : h("span", null, text);
+  };
+  const keyCard = shown && h("section", { class: "card warning", id: "dev-key", role: "status" },
+    h("span", { class: "label" }, "Device key for ", h("span", { translate: "no" }, shown.name)),
+    h("p", { class: "mono devkey", id: "dev-token", translate: "no" }, shown.token),
+    h("div", null, h("button", { type: "button", class: "btn small", id: "dev-copy" }, icon("copy"), " Copy key")),
+    h("p", { class: "small" }, "Put it into the device now. It isn't shown again: if it is lost, make a new key. Keep it private, like a PIN."));
+  const add = h("form", { class: "card", id: "dev-add", novalidate: true },
+    h("h2", null, "Add a device"),
+    h("label", { class: "field", "data-field": "name" }, h("span", null, "Name"), nameInput()),
+    h("label", { class: "field", "data-field": "village" }, h("span", null, "Village"), villageSelect(me().village)),
+    h("div", { "data-errors": true }),
+    h("div", null, h("button", { class: "btn primary", type: "submit" }, "Add device")));
+  const items = list.devices.map((d) => {
+    const f = h("form", { class: "stack", novalidate: true },
+      h("label", { class: "field", "data-field": "name" }, h("span", null, "Name"), nameInput(d.name)),
+      h("label", { class: "field", "data-field": "village" }, h("span", null, "Village"), villageSelect(d.village)),
+      h("div", { "data-errors": true }),
+      h("div", null, h("button", { class: "btn primary small", type: "submit" }, "Save")));
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(f);
+      try { await api("PATCH", `/api/devices/${d.id}`, { name: fd.get("name"), village: fd.get("village") }); toast("Device saved"); await adminDevices(body); }
+      catch (err) { showErrors(f, asErr(err)); }
+    };
+    return h("div", { class: "item", "data-did": d.id },
+      h("h3", { translate: "no" }, d.name),
+      d.alarm ? tag("Sounding now", "alarm") : tag(d.active ? "Quiet" : "Switched off"),
+      h("div", { class: "meta" },
+        h("span", { translate: "no" }, d.village),
+        seen(d),
+        d.firmware && h("span", { class: "mono", translate: "no" }, d.firmware),
+        d.last_ip && h("span", { class: "mono", translate: "no" }, d.last_ip)),
+      h("div", { class: "full row pp-actions" },
+        h("button", { type: "button", class: "btn small", "data-act": "rotate" }, "New key"),
+        h("button", { type: "button", class: `btn small ${d.active ? "danger" : ""}`, "data-act": "active", "data-on": d.active ? 0 : 1 }, d.active ? "Switch off" : "Switch on"),
+        h("button", { type: "button", class: "btn small danger", "data-act": "delete" }, "Delete")),
+      h("details", { class: "full" }, h("summary", null, "Edit"), f));
+  });
+  const url = location.origin + list.state_path;
+  fill(body,
+    keyCard,
+    h("div", { class: "notice" }, h("span", null,
+      `A siren or light in a village sounds while that village has an elephant warning (24 hours, or until an all-clear). Each device asks every ${list.poll_seconds} s.`)),
+    h("section", { class: "card flush divide", id: "dev-list" }, items.length ? items
+      : h("div", { class: "empty" }, h("b", null, "No devices yet"), h("span", null, "Add one below, then put its key into the device."))),
+    add,
+    h("section", { class: "card" },
+      h("h2", null, "Setting up a device"),
+      window.HATI_TRANSPORT
+        ? h("p", { class: "small muted" }, "In this preview there is no server for devices to reach.")
+        : h("p", { class: "small" }, "Devices ask ", h("span", { class: "mono", translate: "no" }, url), " with the header ", h("span", { class: "mono", translate: "no" }, "Authorization: Bearer <key>"), "."),
+      h("p", { class: "small muted" }, "Wiring, safety and the ESP32 program are in devices/README.md in the HatiAlert source.")));
+  if (keyCard) {
+    $("#dev-copy", body).onclick = () => copy(shown!.token);
+    keyCard.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+  add.onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(add);
+    try {
+      const r = await api<DeviceKey>("POST", "/api/devices", { name: fd.get("name"), village: fd.get("village") });
+      toast("Device added"); await adminDevices(body, { name: r.device.name, token: r.token });
+    } catch (err) { showErrors(add, asErr(err)); }
+  };
+  $("#dev-list", body).onclick = async (e) => {
+    const b = (e.target as Element).closest<HTMLElement>("[data-act]");
+    if (!b) return;
+    const row = b.closest("[data-did]") as HTMLElement, did = row.dataset.did;
+    const d = list.devices.find((x) => String(x.id) === did);
+    if (!d) return;
+    try {
+      if (b.dataset.act === "active") { await api("PATCH", `/api/devices/${did}`, { active: b.dataset.on === "1" }); toast(b.dataset.on === "1" ? "Device switched on" : "Device switched off"); }
+      if (b.dataset.act === "rotate" || b.dataset.act === "delete") {
+        if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = b.dataset.act === "rotate" ? "Tap again: the old key stops working" : "Tap again to delete"; return; }
+        if (b.dataset.act === "delete") { await api("DELETE", `/api/devices/${did}`); toast("Device deleted"); }
+        else { const r = await api<DeviceKey>("POST", `/api/devices/${did}/rotate`); toast("New key made"); return await adminDevices(body, { name: r.device.name, token: r.token }); }
+      }
+      await adminDevices(body);
+    } catch (err) { toast(asErr(err).message); }
+  };
+}
+
 const MESSAGE_LABEL: Record<MessageStatus, string> = { queued: "Waiting", sent: "Sent", failed: "Failed", manual: "To send by hand" };
 const statusLabel = (k: string) => MESSAGE_LABEL[k as MessageStatus] || k;
 
@@ -178,9 +275,35 @@ async function adminMessages(body: HTMLElement): Promise<void> {
         h("ul", { class: "plain stack small" }, b.recipients.map((r) => h("li", { class: "row between" },
           h("span", { translate: "no" }, `${r.name || "—"} · ${r.village || ""}`),
           h("span", { class: "mono" }, r.phone),
-          h("span", { class: "tag" }, statusLabel(r.status)))))))) : h("div", { class: "empty" }, h("b", null, "No alert messages yet"), h("span", null, "Each alert lists the people in those villages here.")));
+          h("span", { class: "tag" }, statusLabel(r.status)))))))) : h("div", { class: "empty" }, h("b", null, "No alert messages yet"), h("span", null, "Each alert lists the people in those villages here.")),
+    box.replies.length > 0 && h("section", { class: "card", id: "replies" },
+      h("h2", null, "Replies to text-message reports"),
+      h("ul", { class: "plain stack" }, box.replies.map((r) => h("li", { class: "stack", "data-reply": r.id },
+        h("div", { class: "row between" },
+          h("span", null, h("span", { class: "mono" }, r.phone), r.name ? [" · ", h("span", { translate: "no" }, r.name)] : null),
+          h("span", { class: "small muted" }, ago(r.created_at)),
+          h("span", { class: "tag" }, statusLabel(r.status))),
+        h("p", { class: "mono small msgtext", translate: "no" }, r.text),
+        h("div", { class: "row" },
+          h("button", { type: "button", class: "btn small", "data-copy-reply": true }, icon("copy"), " Copy message"),
+          h("button", { type: "button", class: "btn small", "data-copy-phone": true }, icon("copy"), " Copy number"),
+          r.status === "manual" ? h("button", { type: "button", class: "btn small primary", "data-mark-reply": "sent" }, "Mark sent") : null,
+          r.status === "failed" && box.mode !== "manual" ? h("button", { type: "button", class: "btn small", "data-mark-reply": "queued" }, "Try again") : null))))));
   body.onclick = async (e) => {
     const t = e.target as Element;
+    const li = t.closest<HTMLElement>("[data-reply]");
+    if (li) {
+      const r = box.replies.find((x) => String(x.id) === li.dataset.reply);
+      if (!r) return;
+      if (t.closest("[data-copy-reply]")) copy(r.text);
+      if (t.closest("[data-copy-phone]")) copy("+91" + r.phone);
+      const m = t.closest<HTMLElement>("[data-mark-reply]");
+      if (m) {
+        try { await api("POST", "/api/outbox/mark", { ids: [r.id], status: m.dataset.markReply }); toast(m.dataset.markReply === "sent" ? "Marked sent" : "Trying again"); adminMessages(body); }
+        catch (err) { toast(asErr(err).message); }
+      }
+      return;
+    }
     const card = t.closest<HTMLElement>("[data-batch]");
     if (!card) return;
     const b = box.batches.find((x) => String(x.alert_id) === card.dataset.batch);
@@ -202,11 +325,25 @@ async function adminSystem(body: HTMLElement): Promise<void> {
   const bk = st.system && st.system.backups;
   const mono = (text: string) => h("span", { class: "mono" }, text);
   const tags = Object.entries(st.outbox).map(([k, n]) => h("span", { class: "tag" }, `${k}: ${n}`));
+  const inb = st.sms_inbound;
   fill(body,
     h("section", { class: "card" },
       h("h2", null, "Text messages"),
       h("p", null, st.sms.enabled ? `Connected (${st.sms.mode}${st.sms.host ? `, ${st.sms.host}` : ""}).` : "Not connected. Alerts are listed under Messages for staff to send by hand, and sign-up codes are off."),
       h("div", { class: "chips" }, tags.length ? tags : h("span", { class: "small muted" }, "No messages yet."))),
+    h("section", { class: "card", id: "sys-inbound" },
+      h("h2", null, "Reports by text message"),
+      inb.enabled
+        ? [
+          h("p", null, "On. Give your SMS provider this address for received messages:"),
+          h("p", { class: "mono msgtext", translate: "no" }, location.origin + inb.path),
+          h("p", { class: "small" }, "The provider sends the secret in the ", mono(inb.header), " header, or adds ", mono("?secret=…"), " to the address if it can't set headers. Sender field: ", mono(inb.from_field), ", text field: ", mono(inb.text_field), "."),
+          h("p", { class: "small muted" }, `${plural(inb.received_24h, "text")} received in the last 24 hours`, inb.last_at ? ` · last ${ago(inb.last_at)}` : "", "."),
+        ]
+        : [
+          h("p", null, "Off. People without a smartphone can't report by SMS yet."),
+          h("p", { class: "small muted" }, "Set ", mono("HATIALERT_SMS_INBOUND_SECRET"), " on the server and give the provider the webhook address (deploy/README.md, section 6)."),
+        ]),
     h("section", { class: "card" },
       h("h2", null, "Backups"),
       bk && bk.dir

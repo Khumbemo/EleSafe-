@@ -15,6 +15,7 @@ open `hatialert-py/preview/` from GitHub Pages, or open
 |---|---|---|
 | [`hatialert-py/`](hatialert-py/) | Python (standard library only) | The server and its database: sign-in, reports, cases, alerts, text messages, admin. Serves the web app. |
 | [`hatialert-py/web-ts/`](hatialert-py/web-ts/) | TypeScript | The web app for phones, tablets and laptops (installable, works offline), built into `hatialert-py/hatialert/web/`. |
+| [`hatialert-py/devices/`](hatialert-py/devices/) | Arduino C++, Python | Village sirens and lights (ESP32 + relay) that sound during an elephant warning, and a simulator. |
 | [`hatialert-jvm/core/`](hatialert-jvm/) | Java | The shared rules: severity, distances and directions, the UTM map grid, report numbers. |
 | [`hatialert-jvm/client/`](hatialert-jvm/) | Kotlin | A typed client for the server's API and the app logic, including saving reports offline. |
 | [`hatialert-jvm/android/`](hatialert-jvm/) | Kotlin, Jetpack Compose | The Android app for phones and tablets. |

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import mimetypes
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -53,8 +54,8 @@ def make_handler(app: App, trust_proxy: bool = False):
             if trust_proxy and self.headers.get("X-Forwarded-For"):
                 client = self.headers["X-Forwarded-For"].split(",")[-1].strip()  # the address the proxy saw
             headers["X-HatiAlert-Client"] = client
-            status, ctype, text = app.handle(self.command, url.path, url.query, body, headers)
-            extra = {}
+            status, ctype, text, extra = app.handle_full(self.command, url.path, url.query, body, headers)
+            extra = dict(extra)
             if ctype.startswith("text/csv"):
                 extra["Content-Disposition"] = 'attachment; filename="hatialert-incidents.csv"'
             self._send(status, ctype, text, extra)
@@ -80,7 +81,8 @@ def make_handler(app: App, trust_proxy: bool = False):
         do_GET = do_HEAD = do_POST = do_PATCH = do_PUT = do_DELETE = _route
 
         def log_message(self, fmt, *args):
-            print(f"{self.address_string()} {self.command} {self.path} -> {args[1] if len(args) > 1 else ''}")
+            path = re.sub(r"(secret=)[^&\s]*", r"\1***", self.path)  # SMS webhook secret in the URL
+            print(f"{self.address_string()} {self.command} {path} -> {args[1] if len(args) > 1 else ''}")
 
     return Handler
 

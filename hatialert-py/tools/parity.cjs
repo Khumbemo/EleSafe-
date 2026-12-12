@@ -123,6 +123,8 @@ const S = [
   { method: "POST", path: "/api/auth/login", body: { phone: "9000000002", pin: "2222" } },
   { as: "v", method: "GET", path: "/api/me", advance: 31 * 24 * H },
   { as: "v", method: "GET", path: "/api/me" },
+  // reports by SMS need the server's webhook secret; the preview has none, so both answer 404
+  { method: "POST", path: "/api/sms/inbound", body: { from: "9811111111", text: "HATI Sanis 2" } },
   { method: "GET", path: "/api/nothing" },
   { method: "PUT", path: "/api/meta" },
 ];

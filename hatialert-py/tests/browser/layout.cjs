@@ -13,7 +13,7 @@ const DEVICES = [
   { name: 'laptop 1366x768', w: 1366, h: 768, touch: false },
   { name: 'desktop 1920x1080', w: 1920, h: 1080, touch: false },
 ];
-const SCREENS = ['#/home', '#/report', '#/cases', '#/case/2', '#/alerts', '#/dashboard', '#/guide', '#/more', '#/admin/people', '#/admin/villages'];
+const SCREENS = ['#/home', '#/report', '#/cases', '#/case/2', '#/alerts', '#/dashboard', '#/guide', '#/more', '#/admin/people', '#/admin/villages', '#/admin/devices'];
 const MIN = 44;
 
 (async () => {
@@ -26,6 +26,9 @@ const MIN = 44;
     p.on('pageerror', (e) => errs.push(e.message));
     await p.goto(BASE + '#/login'); await p.waitForSelector('#login');
     await p.fill('#login-phone', '9000000003'); await p.fill('#login-pin', '3333'); await p.click('#login button[type=submit]'); await p.waitForSelector('.tabs');
+    if (d === DEVICES[0]) { // one warning device, so the Devices screen has a row with its buttons
+      await p.evaluate(() => fetch('/api/devices', { method: 'POST', headers: { Authorization: 'Bearer ' + localStorage.getItem('hatialert.token'), 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Siren at the church, Wozhuro', village: 'Wozhuro' }) }));
+    }
     for (const s of SCREENS) {
       await step(`${d.name} ${s}`, async () => {
         await p.goto(BASE + s); await p.waitForTimeout(400);

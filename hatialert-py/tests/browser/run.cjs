@@ -30,6 +30,8 @@ const SUITES = {
   layout: (base) => ['layout.cjs', base],
 };
 const SERVER_ARGS = { fixes: ['--backup-dir', path.join(WORK, 'backups')] };
+// Reports by SMS: the webhook secret the e2e suite posts with (as an SMS provider would).
+const SMS_SECRET = 'browser-test-secret';
 
 const freePort = () => new Promise((res) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); }); });
 const waitFor = async (url, ms = 15000) => {
@@ -54,13 +56,13 @@ async function runSuite(name) {
   const port = await freePort();
   const log = path.join(WORK, name + '.log');
   const srv = spawn(PY, ['-m', 'hatialert', '--db', path.join(WORK, name + '.db'), '--port', String(port), ...(SERVER_ARGS[name] || [])],
-    { cwd: ROOT, env: { ...process.env, HATIALERT_SMS_DEBUG: '1', PYTHONUNBUFFERED: '1' }, stdio: ['ignore', fs.openSync(log, 'a'), fs.openSync(log, 'a')] });
+    { cwd: ROOT, env: { ...process.env, HATIALERT_SMS_DEBUG: '1', HATIALERT_SMS_INBOUND_SECRET: SMS_SECRET, PYTHONUNBUFFERED: '1' }, stdio: ['ignore', fs.openSync(log, 'a'), fs.openSync(log, 'a')] });
   try {
     const base = `http://127.0.0.1:${port}/`;
     await waitFor(base + 'api/meta');
     const [script, ...args] = SUITES[name](base, log);
     const out = await new Promise((res) => {
-      const c = spawn(process.execPath, [path.join(HERE, script), ...args], { env: { ...process.env, SHOTS: path.join(WORK, 'shots'), FIXTURES: WORK } });
+      const c = spawn(process.execPath, [path.join(HERE, script), ...args], { env: { ...process.env, SHOTS: path.join(WORK, 'shots'), FIXTURES: WORK, SMS_SECRET } });
       let s = ''; c.stdout.on('data', (d) => (s += d)); c.stderr.on('data', (d) => (s += d)); c.on('close', (code) => res({ s, code }));
     });
     const lines = out.s.split('\n');

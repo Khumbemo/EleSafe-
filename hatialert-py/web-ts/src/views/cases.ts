@@ -57,6 +57,7 @@ export async function viewCase(id: string | undefined): Promise<void> {
   if (i.casualties) facts.push(["People hurt", i.casualties]);
   if (i.crop_acres) facts.push(["Crops", `${i.crop_acres} acres`]);
   if (i.property_inr) facts.push(["Property loss", inr(i.property_inr)]);
+  if (i.sms_from) facts.push(["Text message from", h("span", { class: "mono" }, i.sms_from)]);
   if (i.reporter) facts.push(["Reported by", [i.reporter.name, h("br"), h("span", { class: "mono small" }, i.reporter.phone), !i.reporter.phone_verified && [h("br"), h("span", { class: "tag" }, "Phone not verified")]]]);
   main.classList.add("wide");
 
@@ -96,7 +97,8 @@ export async function viewCase(id: string | undefined): Promise<void> {
     h("div", { class: "pagehead" },
       h("a", { class: "small", href: "#/cases" }, `← ${staff ? "Cases" : "My reports"}`),
       h("div", { class: "row between" }, h("h1", null, i.type_label), sevPill(i.severity, i.severity_label)),
-      h("p", { class: "muted" }, h("span", { class: "mono" }, i.ref), ` · ${i.status_label}`, i.sample && [" · ", h("span", { class: "tag" }, "Sample")])),
+      h("p", { class: "muted" }, h("span", { class: "mono" }, i.ref), ` · ${i.status_label}`, i.sample && [" · ", h("span", { class: "tag" }, "Sample")],
+        i.source === "sms" && [" · ", h("span", { class: "tag sms", title: "Reported by text message" }, "SMS")])),
     h("div", { class: "two-col" },
       h("div", { class: "col" },
         h("section", { class: "card flush" }, mapBlock({ incidents: [i], home: me().village, focus: i.id })),
