@@ -134,6 +134,25 @@ of **sample** incidents (an officer can remove them from the Home screen):
   More › Admin › Messages with copy buttons, send them from a phone and mark
   them sent. Phones can also show alerts while the app is open or in the
   background.
+- **Reports by text message** for people without a smartphone or mobile
+  data: `HATI <village> [number] [what]`, e.g. `HATI WOZHURO 5 CROP`,
+  `hati sanis 2`, `HATI Baghty sighted`. Letter case, extra spaces and small
+  typos in the village are fine; "what" can be English or the app's Nagamese
+  words (crop/kheti, house/ghar, injured/ahata, dead/mara, herd/pal,
+  sighted/dekha). The text becomes a normal case at the village's position
+  (severity by the usual rules, "Reported by SMS"), from the sender's
+  account if the number is registered, otherwise from the bare number, which
+  only forest staff see. Cases show an **SMS** badge. The sender gets a reply
+  with the report number, or a short "how to" if the text couldn't be read.
+  Resends of the same text within 10 minutes are ignored, and the hourly
+  report limit applies per number. Needs an SMS provider that forwards
+  received texts to a webhook (settings below).
+- **Village sirens and lights.** A cheap device (an ESP32 with a relay and a
+  12 V siren or beacon) asks the server every 30 s and sounds while its
+  village has an active elephant warning. Officers add devices, get a
+  one-time key, see when each was last heard from, and switch devices off or
+  give them a new key under More › Admin › Devices. Wiring, safety and the
+  reference program: [`devices/`](devices/README.md).
 - **Works offline.** The app opens without signal (service worker), shows
   the last saved information, and reports made offline wait on the phone and
   send themselves when the connection returns (each carries an id, so a
@@ -149,8 +168,9 @@ of **sample** incidents (an officer can remove them from the Home screen):
 - **Admin for officers** (More › Admin): find people, change roles, switch
   accounts off, reset PINs, unlock; correct village positions, mark them
   checked with their source, add villages or import an official list as CSV
-  (`name,lat,lng,source`); the SMS outbox; storage, backups and a log of
-  admin actions.
+  (`name,lat,lng,source`); village warning devices; the SMS outbox (alerts
+  and replies to SMS reports); whether reports by SMS are set up and the
+  webhook address; storage, backups and a log of admin actions.
 - **Privacy and limits.** Photos and voice notes are visible only to the
   reporter and forest staff. Villagers can send 20 reports an hour, staff
   100; 60 MB of photos and recordings per person per day; 30 alerts an hour.
@@ -165,6 +185,7 @@ hatialert/
   store.py      SQLite schema, queries, sample data
   api.py        JSON API, independent of HTTP (App.handle)
   sms.py        SMS sending (any HTTP provider) with retries
+  inbound.py    reports received by SMS: settings and reading "HATI <village> 5 crop"
   geo.py        WGS 84 <-> UTM zone 46N
   server.py     http.server front end with security headers
   __main__.py   command line: serve, backup, create-officer
@@ -172,6 +193,7 @@ hatialert/
 web-ts/         TypeScript source of the browser client (see "Browser client")
 tests/          unittest suite: python -m unittest
 deploy/         Docker, Compose + Caddy (HTTPS), systemd unit, backup and restore scripts
+devices/        village sirens and lights: ESP32 program, simulate.py, wiring and safety
 tools/          map build (map-source/ = downloaded inputs), preview build, parity and i18n checks
 preview/        built preview: the app running in the browser with Pyodide (see preview/README.md)
 ```
@@ -179,13 +201,14 @@ preview/        built preview: the app running in the browser with Pyodide (see 
 ## Tests
 
 ```sh
-python -m unittest             # 77 tests: rules, geography, UTM vs PROJ, map data, auth and lockout, sessions,
-                               # PINs and codes, admin, villages, privacy, limits, SMS, backups, migrations, CSV
-node tools/parity.cjs          # the preview's JS fallback answers 97 requests exactly like api.py
+python -m unittest             # 100 tests: rules, geography, UTM vs PROJ, map data, auth and lockout, sessions,
+                               # PINs and codes, admin, villages, privacy, limits, SMS, backups, migrations, CSV,
+                               # warning devices (incl. devices/simulate.py against a live server), SMS reports
+node tools/parity.cjs          # the preview's JS fallback answers 109 requests exactly like api.py
 node tools/check_i18n.cjs      # Nagamese patterns are valid; the browser's UTM maths (web-ts/src/geo.ts) matches PROJ
 cd web-ts && npm run check     # TypeScript type check of the browser client
 cd web-ts && npm run test:browser   # real browser against fresh servers (needs `npx playwright install chromium` once):
-                               #   e2e (19 steps), fixes (9: admin, PIN reset, offline send-later, SMS codes),
+                               #   e2e (26 steps, incl. devices and an SMS report), fixes (9: admin, PIN reset, offline send-later, SMS codes),
                                #   media live + file picker (10 each), layout (no sideways scroll, 44 px touch
                                #   targets) at 7 phone, tablet and laptop sizes
 ```
@@ -240,7 +263,9 @@ SQLite database, saved to the viewer's browser (IndexedDB); the
 standard-library zip is embedded in the page. If a browser won't run
 WebAssembly, the page switches to `tools/preview/fallback.js`, a JavaScript
 copy of the API that `tools/parity.cjs` keeps in step with `api.py`. The
-More screen shows which engine is running.
+More screen shows which engine is running. Like the other admin screens,
+Admin › Devices needs the Python engine; reports by SMS and real devices
+need a server.
 
 ## Text messages (SMS)
 
@@ -258,6 +283,37 @@ Each message is one POST with `Content-Type: application/json`; any 2xx
 answer counts as sent. Failed sends are retried after 1, 5, 15 and 60
 minutes, then marked failed for an officer to retry.
 
+### Reports received by SMS
+
+| Variable | Meaning |
+|---|---|
+| `HATIALERT_SMS_INBOUND_SECRET` | shared secret; reports by SMS are off (the webhook answers 404) without it |
+| `HATIALERT_SMS_INBOUND_FROM` | form or JSON field with the sender's number, default `from` |
+| `HATIALERT_SMS_INBOUND_TEXT` | form or JSON field with the message text, default `text` |
+
+The provider forwards each received text as `POST /api/sms/inbound`, form
+fields (`application/x-www-form-urlencoded`) or a JSON object, with the
+secret in the header `X-HatiAlert-Secret` or, if it can't set headers, as
+`?secret=…` on the URL (compared in constant time; the server log hides it).
+The answer is JSON: `{"ok": true, "result": "report", "ref": "HA-2612-0042",
+"incident_id": 42, "registered": false}`, or `result` `help` (couldn't be
+read; a how-to reply was queued), `duplicate` (the same text from the same
+number within 10 minutes) or `limited` (over the hourly report limit, or 3
+how-to replies an hour; no reply is sent). 403 = wrong secret, 400 = no or
+bad sender number (check the field names). Replies go through the normal SMS
+outbox, so without an SMS provider they wait under Admin › Messages to be
+texted by hand. Admin › System shows the webhook address.
+
+### Warning devices
+
+`GET /api/device/state` with `Authorization: Bearer <device key>` →
+`{"village", "alarm", "level", "alert_id", "message", "sent_at", "until",
+"poll_seconds"}`; 401 unknown key, 403 switched off, 429 + `Retry-After`
+when asked within 10 s. Officers manage devices with `GET/POST /api/devices`,
+`PATCH/DELETE /api/devices/<id>` and `POST /api/devices/<id>/rotate` (POST and
+rotate return the key once: `{"device": {...}, "token": "hd_..."}`). See
+[`devices/README.md`](devices/README.md).
+
 **India (TRAI DLT):** under TRAI's commercial-communication rules (TCCCPR
 2018), the sending organisation, its sender ID ("header") and the exact
 wording of every message template must be registered on a telecom operator's
@@ -268,6 +324,8 @@ registered template are dropped. The texts HatiAlert sends:
 |---|---|
 | Sign-up / forgotten-PIN code | `HatiAlert code: {code}. It expires in 10 minutes. Do not share it.` |
 | Alert | `HatiAlert {Elephant warning / Information / All clear} ({villages}): {message}` |
+| Reply to an SMS report | `HatiAlert: report {HA-number} received for {village}. Forest staff will check. Danger? Call 112.` |
+| Reply to an SMS that couldn't be read | `HatiAlert: send HATI, village, number, what. E.g. HATI {village} 5 crop or HATI {village} 2 herd. Danger? Call 112.` |
 
 [`deploy/README.md`](deploy/README.md#6-text-messages-sms) explains the DLT
 steps and how to map a provider's API onto these settings, including what to
@@ -302,7 +360,11 @@ pyshp and contourpy for the build only):
   Nagaland ex-gratia rates.
 - **Connect an SMS provider** (see above) so alerts reach people whose app is
   closed and sign-ups prove they own the number. Until then alerts must be
-  texted by hand from Admin › Messages.
+  texted by hand from Admin › Messages. For reports by SMS the provider must
+  also forward received texts to the webhook, and the number must be
+  publicised in the villages.
+- **Warning devices:** the ESP32 program has not been compiled or tested on
+  hardware yet; bench-test it first (`devices/README.md`).
 - **Make the first real officer:** start with `--no-demo` (the Docker setup in
   `deploy/` does) and run `python -m hatialert create-officer --phone … --name
   … --village …` once; it prints a temporary PIN that must be changed at the

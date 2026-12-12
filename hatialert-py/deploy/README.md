@@ -147,6 +147,14 @@ registered (whitelisted); check with the provider.
 | Alert, type "Elephant warning" | `HatiAlert Elephant warning ({villages}): {message}` |
 | Alert, type "Information" | `HatiAlert Information ({villages}): {message}` |
 | Alert, type "All clear" | `HatiAlert All clear ({villages}): {message}` |
+| Reply to a report sent by SMS | `HatiAlert: report {HA-number} received for {village}. Forest staff will check. Danger? Call 112.` |
+| Reply to an SMS report that couldn't be read | `HatiAlert: send HATI, village, number, what. E.g. HATI {village} 5 crop or HATI {village} 2 herd. Danger? Call 112.` |
+
+The two replies are only sent when reports by SMS are switched on (below).
+`{HA-number}` looks like `HA-2612-0042`; `{village}` is a village name from
+the database (the "how to" reply uses the sender's own village first when the
+number is registered). Both fit in one SMS (160 GSM-7 characters) with
+ordinary village names.
 
 `{villages}` is a comma-separated list of village names, for example
 `Wozhuro, Baghty`. `{message}` is what the officer types (up to 400
@@ -159,8 +167,9 @@ characters). Things to check with your provider before going live:
 - Messages over 160 characters (70 if they contain non-Latin letters) go as
   several SMS parts and cost more.
 - The wording above is in `hatialert/api.py` (`post_otp`, `post_alert`) and
-  `hatialert/domain.py` (`ALERT_LEVELS`). If you change it, register the new
-  wording first.
+  `hatialert/domain.py` (`ALERT_LEVELS`); the replies are in
+  `hatialert/inbound.py` (`received_text`, `help_text`). If you change it,
+  register the new wording first.
 
 ### Connecting the provider
 
@@ -210,6 +219,62 @@ Test: as an officer, send an "Information" alert to your own village (with
 your own phone's text alerts on), and try "Forgot PIN" on a test account.
 `HATIALERT_SMS_DEBUG=1` (with the URL empty) prints messages in the log
 instead of sending, for a dry run.
+
+### Reports by SMS (people without a smartphone)
+
+Villagers can also report by sending a text such as `HATI WOZHURO 5 CROP` to
+the organisation's SMS number; HatiAlert turns it into a normal case and
+texts back the report number. This needs an SMS number that can **receive**
+texts (a long code or virtual mobile number; ask the provider, it is often a
+separate product from bulk sending) and a provider that forwards each
+received text to a web address ("inbound SMS webhook", "callback URL", "push
+URL"; MSG91, Gupshup, Kaleyra, Textlocal and others offer it).
+
+1. Make a secret: `openssl rand -hex 24`. Put it in `.env` as
+   `HATIALERT_SMS_INBOUND_SECRET=...` and run `sudo docker compose up -d`.
+   The log then says `Reports by SMS: on`, and More > Admin > System shows
+   "Reports by text message: On" with the webhook address.
+2. In the provider's dashboard, set the inbound webhook to
+   `https://<your domain>/api/sms/inbound`, method **POST**.
+3. Give it the secret, either way:
+   - **Header (better):** a custom header `X-HatiAlert-Secret: <secret>`.
+   - **In the address**, if the provider can't add headers:
+     `https://<your domain>/api/sms/inbound?secret=<secret>`. HatiAlert hides
+     it in its own log, but Caddy's access log (`docker compose logs caddy`)
+     records full addresses, so keep those logs private or use the header.
+4. Field names: look at the provider's example of a forwarded message. Set
+   `HATIALERT_SMS_INBOUND_FROM` to the field with the sender's number
+   (default `from`; e.g. `sender`, `mobile`, `msisdn`) and
+   `HATIALERT_SMS_INBOUND_TEXT` to the field with the text (default `text`;
+   e.g. `message`, `content`). Form fields and JSON bodies both work; the
+   number may be `+91...`, `91...` or 10 digits.
+5. Test: text `HATI <your village> 2` from a phone. A case with an **SMS**
+   badge appears under Cases, and the reply with its report number is sent
+   (or waits under Admin > Messages without an outgoing SMS provider). You
+   can also test from the server:
+
+   ```sh
+   curl -sS -X POST https://<your domain>/api/sms/inbound \
+     -H "X-HatiAlert-Secret: <secret>" --data-urlencode "from=+919800000000" --data-urlencode "text=HATI Wozhuro 2"
+   ```
+
+   `403` = the secret doesn't match; `400` mentioning the sender = wrong
+   field names; `404` = the secret is not set on the server.
+
+Register the two reply texts above with DLT before going live. Tell the
+villages the number and the format (a poster at the church or council hall:
+`HATI <village> <number of elephants> <crop / house / injured / herd>`).
+SMS reports have no GPS: the case is placed at the village centre, and staff
+should call the sender back (staff see the number on the case).
+
+### Village warning devices
+
+Sirens or lights that sound while a village has an elephant warning are set
+up from More > Admin > Devices; they reach the server at
+`https://<your domain>/api/device/state` over the same HTTPS. Wiring, safety
+and the ESP32 program: [`../devices/README.md`](../devices/README.md). The
+devices check the certificate against Let's Encrypt's roots; if the server
+uses another certificate (government CA), add its root to the program.
 
 If the server can only reach the internet through a proxy, add
 `HTTPS_PROXY: http://proxy.example:3128` under `hatialert: environment:` in
@@ -376,6 +441,12 @@ Mirrors "Before real use" in `../README.md`.
 - [ ] **SMS**: DLT entity, header and templates approved; provider connected;
       test alert and test code received on a real phone. (Or: staff know to
       send alerts by hand from Admin > Messages.)
+- [ ] **Reports by SMS** (optional): inbound webhook set with the secret,
+      reply templates registered, a test `HATI <village> 2` gives a case and a
+      reply; villages know the number and the format.
+- [ ] **Warning devices** (optional): program compiled and bench-tested,
+      siren wired by someone qualified, each device shows "Last seen just
+      now" in Admin > Devices, and a test warning/all-clear was heard.
 - [ ] **Backups** leave the server every night (`backup-offsite.sh` in cron),
       and a restore has been practised.
 - [ ] Someone receives the Let's Encrypt and uptime-monitor emails, and
