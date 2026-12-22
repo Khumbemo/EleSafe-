@@ -25,7 +25,7 @@ const MIN = 44;
     const p = await ctx.newPage();
     p.on('pageerror', (e) => errs.push(e.message));
     await p.goto(BASE + '#/login'); await p.waitForSelector('#login');
-    await p.fill('#login-phone', '9000000003'); await p.fill('#login-pin', '3333'); await p.click('#login button[type=submit]'); await p.waitForSelector('.tabs');
+    await p.click('#login-mode'); await p.fill('#login-phone', '9000000003'); await p.fill('#login-password', 'mango rain over doyang'); await p.click('#login button[type=submit]'); await p.waitForSelector('.tabs');
     if (d === DEVICES[0]) { // one warning device, so the Devices screen has a row with its buttons
       await p.evaluate(() => fetch('/api/devices', { method: 'POST', headers: { Authorization: 'Bearer ' + localStorage.getItem('hatialert.token'), 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Siren at the church, Wozhuro', village: 'Wozhuro' }) }));
     }

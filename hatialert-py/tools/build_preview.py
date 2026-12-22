@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 from hatialert.api import App  # noqa: E402
 from hatialert.store import DEMO_ACCOUNTS, Store  # noqa: E402
 
-PY_MODULES = ["__init__.py", "domain.py", "geo.py", "security.py", "store.py", "inbound.py", "api.py"]
+PY_MODULES = ["__init__.py", "domain.py", "geo.py", "security.py", "store.py", "inbound.py", "passwords.py", "api.py"]
 PYODIDE_FILES = ["pyodide.asm.mjs", "pyodide.asm.wasm", "pyodide-lock.json"]  # stdlib zip is inlined
 T = 1_800_000_000_000
 
@@ -31,10 +31,10 @@ def seed_export():
     """The Python seed, as rows with times relative to 'now' (for the JS fallback)."""
     store = Store(":memory:", pin_iterations=1000)
     store.seed(at=T)
-    pins = {a["phone"]: a["pin"] for a in DEMO_ACCOUNTS}
+    pins = {a["phone"]: a.get("pin") or a["password"] for a in DEMO_ACCOUNTS}  # the officer has a password
     users = [
         {**{k: u[k] for k in ("id", "name", "phone", "village", "role", "radius_km", "sample",
-                             "phone_verified", "must_change_pin", "active", "sms_alerts")},
+                             "phone_verified", "must_change_pin", "active", "sms_alerts", "secret_kind")},
          "pin": pins[u["phone"]], "created_at": u["created_at"] - T}
         for u in store.all("SELECT * FROM users")
     ]

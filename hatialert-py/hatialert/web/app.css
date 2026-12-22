@@ -422,6 +422,7 @@ a.item:hover { background: var(--sunken); }
 .pp-actions { gap: 8px; padding-top: 8px; }
 .pp-actions select { width: auto; min-height: 34px; padding: 4px 8px; }
 .bigpin { font-size: 2rem; font-weight: 700; letter-spacing: 0.2em; margin: 4px 0; }
+.bigpin.long { font-size: 1.25rem; letter-spacing: 0.04em; overflow-wrap: anywhere; }
 .devkey { font-size: 1rem; font-weight: 700; margin: 4px 0; overflow-wrap: anywhere; user-select: all; }
 .msgtext { background: var(--sunken); padding: 10px 12px; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 details > summary { cursor: pointer; font-weight: 700; color: var(--accent); }

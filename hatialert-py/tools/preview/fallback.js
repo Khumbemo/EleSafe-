@@ -174,8 +174,41 @@ function createFallbackEngine(SEED, opts = {}) {
   const pyNum = (v) => (Number.isInteger(v) ? v.toFixed(1) : String(v)); // Python prints floats as 1.0
 
   // -- views ------------------------------------------------------------
+  // forest officers sign in with a password (hatialert/passwords.py); everyone else with a PIN
+  const needsPassword = (u) => u.role === "officer";
+  const mustChange = (u) => !!u.must_change_pin || ((u.secret_kind || "pin") === "password") !== needsPassword(u);
   const userView = (u) => ({ id: u.id, name: u.name, phone: u.phone, village: u.village, role: u.role, radius_km: u.radius_km,
-    phone_verified: !!u.phone_verified, must_change_pin: !!u.must_change_pin, sms_alerts: !!u.sms_alerts });
+    phone_verified: !!u.phone_verified, must_change_pin: mustChange(u), sms_alerts: !!u.sms_alerts, secret: needsPassword(u) ? "password" : "pin" });
+  // passwords.py: NFKC, 15-128 characters (code points), predictable values refused
+  const PW_MIN = 15, PW_MAX = 128;
+  const nfkc = (v) => String(v ?? "").normalize("NFKC");
+  const cps = (s) => [...s];
+  const fold = (s) => s.toLowerCase().replace(/ß/g, "ss"); // ~ str.casefold()
+  const CONTEXT = ["hatialert", "hati", "alert", "elephants", "elephant", "wokha", "nagaland", "nagamese", "forest", "officer", "password", "passw0rd", "admin", "welcome", "qwerty", "letmein"];
+  const RUNS0 = ["abcdefghijklmnopqrstuvwxyz", "qwertyuiopasdfghjklzxcvbnm", "qazwsxedcrfvtgbyhnujmikolp", "1234567890".repeat(3), "0987654321".repeat(3), "1qaz2wsx3edc4rfv5tgb6yhn7ujm8ik9ol0p"];
+  const RUNS = [...RUNS0, ...RUNS0.map((r) => [...r].reverse().join(""))];
+  function pwProblem(password, name, ph) {
+    const pw = nfkc(password), n = cps(pw).length;
+    const short = `Use at least ${PW_MIN} characters. Four or more unrelated words work well.`;
+    if (n < PW_MIN) return short;
+    if (n > PW_MAX) return `Keep it under ${PW_MAX + 1} characters.`;
+    if (!pw.trim()) return short;
+    const low = fold(pw), squashed = low.replace(/\s+/gu, "");
+    if (new Set(cps(squashed)).size < 5) return "That password is too easy to guess. Avoid repeating the same few characters.";
+    if (RUNS.some((r) => r.includes(squashed))) return "That password is too easy to guess. Avoid keyboard and number runs.";
+    const digits = String(ph || "").replace(/\P{Nd}/gu, "");
+    if (digits.length >= 10 && low.replace(/\P{Nd}/gu, "").includes(digits.slice(-10))) return "Don't put your phone number in your password.";
+    const words = [...CONTEXT, ...(fold(name || "").match(/[\p{L}\p{Nl}\p{No}]{3,}/gu) || [])];
+    let rest = low;
+    if (digits.length >= 10) rest = rest.split(digits.slice(-10)).join(" ");
+    for (const w of [...new Set(words)].sort((a, b) => b.length - a.length)) rest = rest.split(w).join(" ");
+    if (rest.replace(/[^\p{L}\p{N}]/gu, "").length < 8) return "Don't build it from the app's name, your name or words like 'forest' and 'elephant'.";
+    return null;
+  }
+  const clearAttempts = (p) => { for (let k = attempts.length - 1; k >= 0; k--) if (attempts[k].phone === p) attempts.splice(k, 1); };
+  function checkCurrent(u, value, field, message) {
+    if (cps(nfkc(value)).slice(0, PW_MAX * 4).join("") !== u.pin) { const now = clock(); loginBlock(u.phone, now); attempts.push({ phone: u.phone, ip: IP, at: now }); throw new E(400, message, field); }
+  }
   function weakPin(body, key = "pin") {
     const pin = String(body[key] ?? "");
     if (!/^\d{4,6}$/.test(pin)) throw new E(400, "Choose a PIN of 4 to 6 digits.", key);
@@ -245,9 +278,14 @@ function createFallbackEngine(SEED, opts = {}) {
       const p = phone(b.phone), now = clock();
       loginBlock(p, now);
       const found = db.users.find((x) => x.phone === p);
-      if (!found || String(b.pin || "") !== found.pin) { attempts.push({ phone: p, ip: IP, at: now }); throw new E(401, "That phone number and PIN don't match.", "pin"); }
+      const byPassword = "password" in b, secret = cps(nfkc(byPassword ? b.password : b.pin)).slice(0, PW_MAX * 4).join("");
+      if (!found || !secret || secret !== found.pin) {
+        attempts.push({ phone: p, ip: IP, at: now });
+        if (byPassword) throw new E(401, "That phone number and password don't match.", "password");
+        throw new E(401, "That phone number and PIN don't match.", "pin");
+      }
       if (!found.active) throw new E(403, "This account is switched off. Contact the forest office.", "phone");
-      for (let k = attempts.length - 1; k >= 0; k--) if (attempts[k].phone === p) attempts.splice(k, 1);
+      clearAttempts(p);
       db.sessions = db.sessions.filter((x) => now - x.seen <= SESSION_IDLE && now - x.created <= SESSION_MAX);
       return session(found);
     }],
@@ -257,18 +295,32 @@ function createFallbackEngine(SEED, opts = {}) {
       const p = phone(b.phone), v = village(b), pin = weakPin(b);
       if (db.users.some((x) => x.phone === p)) throw new E(409, "This number is already registered. Sign in instead.", "phone");
       const nu = { id: nextId("users"), name, phone: p, village: v, role: "villager", radius_km: 5, pin, sample: 0, created_at: clock(),
-        phone_verified: 0, must_change_pin: 0, active: 1, sms_alerts: 1 };
+        phone_verified: 0, must_change_pin: 0, active: 1, sms_alerts: 1, secret_kind: "pin" };
       db.users.push(nu);
       return session(nu);
     }],
     ["POST", /^\/api\/auth\/logout$/, "user", (u) => { db.sessions = db.sessions.filter((s) => s.token !== u._token); return { ok: true }; }],
     ["POST", /^\/api\/me\/logout-all$/, "user", (u) => { db.sessions = db.sessions.filter((s) => s.user_id !== u.id || s.token === u._token); return { ok: true }; }],
     ["POST", /^\/api\/me\/pin$/, "user", (u, b) => {
-      if (String(b.old_pin || "") !== u.pin) { const now = clock(); loginBlock(u.phone, now); attempts.push({ phone: u.phone, ip: IP, at: now }); throw new E(400, "Your current PIN isn't right.", "old_pin"); }
+      if (needsPassword(u)) throw new E(400, "Forest officers sign in with a password. Use Change password instead.", "pin");
+      checkCurrent(u, b.old_pin, "old_pin", "Your current PIN isn't right.");
       const pin = weakPin(b, "pin");
       if (pin === u.pin) throw new E(400, "Choose a PIN different from the old one.", "pin");
-      Object.assign(userById(u.id), { pin, must_change_pin: 0 });
+      Object.assign(userById(u.id), { pin, must_change_pin: 0, secret_kind: "pin" });
       db.sessions = db.sessions.filter((s) => s.user_id !== u.id || s.token === u._token);
+      return userView(userById(u.id));
+    }],
+    ["POST", /^\/api\/me\/password$/, "user", (u, b) => {
+      if (!needsPassword(u)) throw new E(400, "Only forest officers use a password. Change your PIN instead.", "password");
+      checkCurrent(u, b.old_password, "old_password", (u.secret_kind === "password" && !u.must_change_pin) ? "Your current password isn't right." : "Your current PIN or temporary password isn't right.");
+      if (typeof b.password !== "string") throw new E(400, pwProblem(""), "password");
+      const why = pwProblem(b.password, u.name, u.phone);
+      if (why) throw new E(400, why, "password");
+      const pw = nfkc(b.password);
+      if (pw === u.pin) throw new E(400, "Choose a password different from the old one.", "password");
+      Object.assign(userById(u.id), { pin: pw, must_change_pin: 0, secret_kind: "password" });
+      db.sessions = db.sessions.filter((s) => s.user_id !== u.id || s.token === u._token);
+      clearAttempts(u.phone);
       return userView(userById(u.id));
     }],
     ["GET", /^\/api\/me$/, "user", (u) => userView(u)],
@@ -494,7 +546,10 @@ function createFallbackEngine(SEED, opts = {}) {
           } else if (nowA - s.seen > 600000) s.seen = nowA;
         }
         const user = s ? { ...userById(s.user_id), _token: token } : null;
-        if (user && user.must_change_pin && level && !/^\/api\/(me|me\/pin|me\/logout-all|auth\/logout)$/.test(path)) throw new E(403, "Choose a new PIN first.", "pin");
+        if (user && mustChange(user) && level && !/^\/api\/(me|me\/pin|me\/password|me\/logout-all|auth\/logout)$/.test(path)) {
+          if (needsPassword(user)) throw new E(403, "Choose a new password first.", "password");
+          throw new E(403, "Choose a new PIN first.", "pin");
+        }
         if (level) {
           if (!user) throw new E(401, "Sign in to continue.");
           if (level === "staff" && !STAFF.includes(user.role)) throw new E(403, "Only forest staff can do this.");

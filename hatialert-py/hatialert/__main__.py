@@ -12,7 +12,6 @@ and hatialert/inbound.py (reports sent by SMS).
 
 import argparse
 import os
-import secrets
 import threading
 import time
 from datetime import datetime, timezone
@@ -42,23 +41,18 @@ def run_backup(store: Store, directory: str, keep: int = 14, stamp: str | None =
     return path
 
 
-def temp_pin() -> str:
-    """Six random digits with at least three different ones (passes the weak-PIN rule)."""
-    while True:
-        pin = f"{secrets.randbelow(10**6):06d}"
-        if len(set(pin)) > 2 and pin not in "0123456789" and pin not in "9876543210":
-            return pin
-
-
-def create_officer(store: Store, phone: str, name: str, village: str) -> tuple[dict, str | None]:
+def create_officer(store: Store, phone: str, name: str, village: str) -> tuple[dict, str]:
     """Make the first (or another) forest officer from the command line.
 
-    A new number gets an account with a temporary PIN that must be changed at
-    the first sign-in; the PIN is returned. An existing account is promoted to
-    officer, keeps its own PIN (None is returned) and is signed out everywhere.
-    Raises ValueError with a readable message on bad input."""
+    Officers sign in with a password (see passwords.py). A new number gets an
+    account with a temporary password that must be changed at the first
+    sign-in. An existing account is made an officer (or, if it already is
+    one, recovered: a forgotten password, too many wrong tries) with a new
+    temporary password, and is signed out everywhere. Returns (user, the
+    temporary password). Raises ValueError with a readable message on bad input."""
     from .api import ApiError, normalize_phone
     from . import domain
+    from .passwords import temp_password
 
     try:
         phone = normalize_phone(phone)
@@ -66,10 +60,14 @@ def create_officer(store: Store, phone: str, name: str, village: str) -> tuple[d
         raise ValueError(e.args[0] if e.args else "Enter a 10-digit mobile number.") from None
     existing = store.user_by_phone(phone)
     if existing:
+        password = temp_password()
         store.update_user(existing["id"], {"role": "officer", "active": 1})
+        store.set_pin(existing["id"], password, must_change=True, kind="password")
         store.drop_sessions(existing["id"])
-        store.audit(None, "cli_create_officer", f"{existing['name']} ({phone}) promoted to officer", now_ms())
-        return store.user(existing["id"]), None
+        store.clear_failed_logins(phone)
+        what = "given a new temporary password" if existing["role"] == "officer" else "promoted to officer"
+        store.audit(None, "cli_create_officer", f"{existing['name']} ({phone}) {what}", now_ms())
+        return store.user(existing["id"]), password
     name = (name or "").strip()
     if not 2 <= len(name) <= domain.LIMITS["name"]:
         raise ValueError(f"Give a name of 2 to {domain.LIMITS['name']} characters.")
@@ -77,11 +75,11 @@ def create_officer(store: Store, phone: str, name: str, village: str) -> tuple[d
     if not v or not v["active"]:
         names = ", ".join(x["name"] for x in store.villages())
         raise ValueError(f"Unknown village {village!r}. Choose one of: {names}")
-    pin = temp_pin()
-    user = store.create_user(name, phone, v["name"], pin, role="officer", at=now_ms(), phone_verified=1)
-    store.set_pin(user["id"], pin, must_change=True)
+    password = temp_password()
+    user = store.create_user(name, phone, v["name"], password, role="officer", at=now_ms(), phone_verified=1,
+                             kind="password", must_change=True)
     store.audit(None, "cli_create_officer", f"{name} ({phone}) created as officer", now_ms())
-    return store.user(user["id"]), pin
+    return store.user(user["id"]), password
 
 
 def _backup_loop(store, directory, hours, keep):
@@ -121,14 +119,20 @@ def main(argv=None):
         if not args.phone:
             p.error("create-officer needs --phone (and --name and --village for a new account)")
         try:
-            user, pin = create_officer(store, args.phone, args.name or "", args.village or "")
+            from .api import ApiError, normalize_phone
+            try:
+                existed = store.user_by_phone(normalize_phone(args.phone))
+            except ApiError:
+                existed = None  # create_officer explains the bad number
+            user, password = create_officer(store, args.phone, args.name or "", args.village or "")
         except ValueError as e:
             p.exit(2, f"hatialert create-officer: {e}\n")
-        if pin:
-            print(f"Officer created: {user['name']} ({user['phone']}, {user['village']})")
-            print(f"Temporary PIN: {pin}  (sign in with it; the app then asks for a new PIN)")
+        if existed:
+            print(f"{user['name']} ({user['phone']}) is a forest officer and is signed out everywhere.")
         else:
-            print(f"{user['name']} ({user['phone']}) is now a forest officer; their PIN is unchanged.")
+            print(f"Officer created: {user['name']} ({user['phone']}, {user['village']})")
+        print(f"Temporary password: {password}")
+        print("Sign in with it under 'Forest officer? Sign in with a password'; the app then asks for a new one.")
         return
 
     if store.is_empty() and not args.no_demo:

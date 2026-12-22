@@ -22,8 +22,11 @@ export interface User {
   role: Role;
   radius_km: number;
   phone_verified: boolean;
+  /** true after a reset, and for an officer still on a PIN (or a former officer on a password) */
   must_change_pin: boolean;
   sms_alerts: boolean;
+  /** what this person signs in with: forest officers a password, everyone else a PIN */
+  secret: "pin" | "password";
 }
 
 /** App.admin_user_view (GET /api/users) */
@@ -166,7 +169,9 @@ export interface MediaRule {
 export interface DemoAccount {
   name: string;
   phone: string;
+  /** "" for the officer, who has a password instead */
   pin: string;
+  password: string;
   role: Role;
   village: string;
 }
@@ -279,9 +284,14 @@ export interface Patterns {
 
 export interface GridCell { e: number; n: number; count: number; score: number }
 
+/** A temporary PIN, or for forest officers a temporary password (reset, or a role change to or from officer). */
+export interface TempSecret {
+  temp_pin?: string;
+  temp_password?: string;
+}
+
 /** POST /api/users/:id/reset-pin */
-export interface PinReset {
-  temp_pin: string;
+export interface PinReset extends TempSecret {
   user: AdminUser;
 }
 
