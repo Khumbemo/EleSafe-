@@ -3,7 +3,7 @@ import { api } from "../api";
 import { $, fill, h } from "../dom";
 import { icon } from "../icons";
 import { me, state } from "../state";
-import type { AdminStatus, AdminUser, AdminVillage, Device, DeviceKey, DeviceList, Meta, MessageStatus, Outbox, PinReset, Role, VillageImport } from "../types";
+import type { AdminStatus, AdminUser, AdminVillage, Device, DeviceKey, DeviceList, Meta, MessageStatus, Outbox, PinReset, Role, TempSecret, VillageImport } from "../types";
 import { shell, showErrors, toast } from "../ui";
 import { ago, asErr, plural, roleName } from "../util";
 import { copy } from "./dashboard";
@@ -48,7 +48,7 @@ async function adminPeople(body: HTMLElement): Promise<void> {
         p.failed_24h > 0 && tag(`${plural(p.failed_24h, "wrong PIN")} today`), p.last_seen ? h("span", null, `Last seen ${ago(p.last_seen)}`) : null),
       h("div", { class: "full row pp-actions" },
         h("select", { "data-role": true, "aria-label": "Role" }, roleOpts(p.role)), h("button", { type: "button", class: "btn small", "data-act": "role" }, "Save role"),
-        h("button", { type: "button", class: "btn small", "data-act": "reset" }, "Reset PIN"),
+        h("button", { type: "button", class: "btn small", "data-act": "reset" }, p.secret === "password" ? "Reset password" : "Reset PIN"),
         p.failed_24h > 0 && h("button", { type: "button", class: "btn small", "data-act": "unlock" }, "Unlock"),
         h("button", { type: "button", class: `btn small ${p.active ? "danger" : ""}`, "data-act": "active", "data-on": p.active ? 0 : 1 }, p.active ? "Switch off" : "Switch on"))))
       : h("div", { class: "empty" }, h("b", null, "No one found")));
@@ -56,22 +56,34 @@ async function adminPeople(body: HTMLElement): Promise<void> {
   let t: ReturnType<typeof setTimeout> | undefined;
   q.oninput = () => { clearTimeout(t); t = setTimeout(() => load().catch((e) => toast(asErr(e).message)), 250); };
   role.onchange = () => load().catch((e) => toast(asErr(e).message));
+  const showTemp = (name: string, t: TempSecret) => {
+    if (!t.temp_pin && !t.temp_password) return;
+    fill(temp, h("section", { class: "card warning", id: "pp-temp" },
+      t.temp_password
+        ? [h("span", { class: "label" }, "Temporary password for ", h("span", { translate: "no" }, name)),
+          h("p", { class: "bigpin mono long", translate: "no" }, t.temp_password),
+          h("p", { class: "small" }, "Tell them in person or by phone call. They sign in under 'Forest officer? Sign in with a password' and must then choose their own password. It isn't shown again.")]
+        : [h("span", { class: "label" }, "Temporary PIN for ", h("span", { translate: "no" }, name)),
+          h("p", { class: "bigpin mono" }, t.temp_pin),
+          h("p", { class: "small" }, "Tell them in person or by phone call. They must choose a new PIN when they sign in. It isn't shown again.")]));
+    temp.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
   list.onclick = async (e) => {
     const b = (e.target as Element).closest<HTMLElement>("[data-act]");
     if (!b) return;
     const row = b.closest("[data-uid]") as HTMLElement, uid = row.dataset.uid;
     try {
-      if (b.dataset.act === "role") { await api("PATCH", `/api/users/${uid}`, { role: $<HTMLSelectElement>("[data-role]", row).value }); toast("Role saved"); }
+      if (b.dataset.act === "role") {
+        const u = await api<AdminUser & TempSecret>("PATCH", `/api/users/${uid}`, { role: $<HTMLSelectElement>("[data-role]", row).value });
+        toast("Role saved");
+        showTemp(u.name, u);  // made an officer (or no longer one): a temporary password (or PIN) to hand over
+      }
       if (b.dataset.act === "active") { await api("PATCH", `/api/users/${uid}`, { active: b.dataset.on === "1" }); toast(b.dataset.on === "1" ? "Account switched on" : "Account switched off"); }
       if (b.dataset.act === "unlock") { await api("POST", `/api/users/${uid}/unlock`); toast("Unlocked"); }
       if (b.dataset.act === "reset") {
         if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Tap again to reset"; return; }
         const r = await api<PinReset>("POST", `/api/users/${uid}/reset-pin`);
-        fill(temp, h("section", { class: "card warning" },
-          h("span", { class: "label" }, "Temporary PIN for ", h("span", { translate: "no" }, r.user.name)),
-          h("p", { class: "bigpin mono" }, r.temp_pin),
-          h("p", { class: "small" }, "Tell them in person or by phone call. They must choose a new PIN when they sign in. It isn't shown again.")));
-        temp.scrollIntoView({ behavior: "smooth", block: "center" });
+        showTemp(r.user.name, r);
       }
       await load();
     } catch (err) { toast(asErr(err).message); }

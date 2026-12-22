@@ -8,13 +8,22 @@ const codeFor = (phone) => { const m = [...fs.readFileSync(LOG, 'utf8').matchAll
   const p = await ctx.newPage(); const errs = [];
   p.on('pageerror', e => errs.push(e.message));
   const step = async (n, fn) => { try { await fn(); console.log('ok  ', n); } catch (e) { console.log('FAIL', n, e.message.split('\n')[0]); } };
-  const signIn = async (phone, pin) => { await p.goto(BASE + '#/login'); await p.waitForSelector('#login'); await p.fill('#login-phone', phone); await p.fill('#login-pin', pin); await p.click('#login button[type=submit]'); };
+  // the sign-in form has a PIN mode and a forest-officer password mode; switch only when needed
+  const mode = async (officer) => { await p.waitForSelector('#login'); if ((await p.isVisible('#login-password')) !== officer) await p.click('#login-mode'); };
+  const signIn = async (phone, pin) => { await p.goto(BASE + '#/login'); await mode(false); await p.fill('#login-phone', phone); await p.fill('#login-pin', pin); await p.click('#login button[type=submit]'); };
+  const OFFICER_PW = 'mango rain over doyang';
+  const signInOfficer = async (phone, password) => { await p.goto(BASE + '#/officer'); await mode(true); await p.fill('#login-phone', phone); await p.fill('#login-password', password); await p.click('#login button[type=submit]'); };
   const signOut = async () => { await p.evaluate(() => localStorage.removeItem('hatialert.token')); await p.goto(BASE + '#/login'); await p.reload(); await p.waitForSelector('#login'); };
   let temp;
   await p.goto(BASE); await p.waitForSelector('#login');
 
+  await step('officer PIN no longer signs in; password does', async () => {
+    await signIn('9000000003', '3333'); await p.waitForSelector("text=That phone number and PIN don't match.");
+    await signInOfficer('9000000003', 'wrong password at all'); await p.waitForSelector("text=That phone number and password don't match.");
+    if (!(await p.isHidden('[data-field=pin]')) || await p.isVisible('text=Forgot your PIN?')) throw Error('PIN box shown in officer mode');
+    await signInOfficer('9000000003', OFFICER_PW); await p.waitForSelector('.tabs');
+  });
   await step('officer resets a villager PIN', async () => {
-    await signIn('9000000003', '3333'); await p.waitForSelector('.tabs');
     await p.goto(BASE + '#/admin/people'); await p.waitForSelector('#pp-list .item');
     await p.fill('#pp-q', 'Yanbeni'); await p.waitForFunction(() => document.querySelectorAll('#pp-list .item').length === 1);
     await p.click('#pp-list [data-act=reset]'); await p.click('#pp-list [data-act=reset]');
@@ -42,6 +51,32 @@ const codeFor = (phone) => { const m = [...fs.readFileSync(LOG, 'utf8').matchAll
   await step('system tab shows backups and audit log', async () => {
     await p.goto(BASE + '#/admin/system'); await p.waitForSelector('text=Recent admin actions');
     const t = await p.innerText('#admin-body'); if (!/Every 24 h/.test(t) || !/pin reset/.test(t) || !/village import/.test(t)) throw Error(t.slice(0, 300));
+  });
+  let tempPw;
+  await step('making a guard an officer gives a temporary password', async () => {
+    await p.goto(BASE + '#/admin/people'); await p.waitForSelector('#pp-list .item');
+    await p.fill('#pp-q', 'Renthung'); await p.waitForFunction(() => document.querySelectorAll('#pp-list .item').length === 1);
+    await p.selectOption('#pp-list [data-role]', 'officer'); await p.click('#pp-list [data-act=role]');
+    await p.waitForSelector('#pp-temp'); tempPw = (await p.innerText('#pp-temp .bigpin')).trim();
+    if (!/^[a-z2-9]{4}(-[a-z2-9]{4}){3}$/.test(tempPw)) throw Error('temp ' + tempPw);
+    if (!/Reset password/.test(await p.innerText('#pp-list'))) throw Error('reset button not relabelled');
+    await p.setViewportSize({ width: 320, height: 700 });
+    const over = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    await p.setViewportSize({ width: 400, height: 860 });
+    if (over > 0) throw Error('page scrolls sideways by ' + over + 'px at 320px');
+  });
+  await signOut();
+  await step('temporary password: new officer must choose a strong password', async () => {
+    await signInOfficer('9000000002', tempPw); await p.waitForSelector('#npw');
+    await p.fill('#npw-old', tempPw); await p.fill('#npw-new', 'short'); await p.fill('#npw-new2', 'short'); await p.click('#npw button[type=submit]');
+    await p.waitForSelector('text=Use at least 15 characters');
+    await p.fill('#npw-new', 'Renthung elephant forest'); await p.fill('#npw-new2', 'Renthung elephant forest'); await p.click('#npw button[type=submit]');
+    await p.waitForSelector("text=Don't build it from the app's name");
+    await p.fill('#npw-new', 'kettle by the paddy gate'); await p.fill('#npw-new2', 'kettle by the paddy gat'); await p.click('#npw button[type=submit]');
+    await p.waitForSelector("text=The two passwords don't match.");
+    await p.fill('#npw-new2', 'kettle by the paddy gate'); await p.click('#npw button[type=submit]'); await p.waitForSelector('.tabs');
+    await p.goto(BASE + '#/more'); await p.waitForSelector('#cpw'); if (await p.isVisible('#cp')) throw Error('PIN form shown to officer');
+    await p.goto(BASE + '#/admin/people'); await p.waitForSelector('#pp-list .item'); // officer access works
   });
   await signOut();
   await step('temporary PIN forces a new PIN', async () => {
@@ -80,7 +115,7 @@ const codeFor = (phone) => { const m = [...fs.readFileSync(LOG, 'utf8').matchAll
   });
   await signOut();
   await step('forgot PIN with a texted code', async () => {
-    await p.goto(BASE + '#/forgot'); await p.waitForSelector('#fg');
+    await p.goto(BASE + '#/forgot'); await p.waitForSelector('#fg'); await p.waitForSelector('#fg-officer');
     await p.fill('#fg-phone', '9876543210'); await p.click('#fg-send'); await p.waitForSelector('#fg-note:has-text("code")');
     await p.waitForTimeout(1000); const code = codeFor('9876543210');
     await p.fill('#fg-code', code); await p.fill('#fg-pin', '719356'); await p.fill('#fg-pin2', '719356'); await p.click('#fg button[type=submit]'); await p.waitForSelector('.tabs');

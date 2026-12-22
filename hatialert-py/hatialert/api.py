@@ -21,7 +21,7 @@ import hashlib
 import hmac
 import secrets
 
-from . import domain, geo, inbound
+from . import domain, geo, inbound, passwords
 from .security import new_token, verify_pin
 from .store import DEMO_ACCOUNTS, Store, now_ms
 
@@ -84,6 +84,27 @@ def _pin(body, key="pin"):
     if len(set(pin)) == 1 or pin in "0123456789" or pin in "9876543210":
         raise ApiError(400, "That PIN is too easy to guess. Avoid repeated or running digits.", key)
     return pin
+
+
+def needs_password(u) -> bool:
+    """Forest officers sign in with a password; everyone else with a PIN."""
+    return u["role"] == "officer"
+
+
+def must_change(u) -> bool:
+    """A temporary PIN/password, or a secret of the wrong kind for the role
+    (an officer still on a PIN, a former officer still on a password)."""
+    return bool(u["must_change_pin"]) or (u["secret_kind"] == "password") != needs_password(u)
+
+
+def _password(body, key, user) -> str:
+    pw = body.get(key)
+    if not isinstance(pw, str):
+        raise ApiError(400, passwords.problem(""), key)
+    why = passwords.problem(pw, user["name"], user["phone"])
+    if why:
+        raise ApiError(400, why, key)
+    return passwords.normalize(pw)
 
 
 def _cell(value):
@@ -170,7 +191,7 @@ DEVICE_MIN_POLL_MS = 10_000  # faster than this gets 429 + Retry-After
 DEVICE_TOKEN_PREFIX = "hd_"  # device keys look like hd_<43 random characters>; user sessions never do
 SMS_DUPLICATE_MS = 10 * 60_000  # the same text from the same number within this is a resend
 SMS_HELP_PER_HOUR = 3        # "how to report" replies per number per hour
-MUST_CHANGE_ALLOWED = {"get_meta", "get_me", "post_logout", "post_pin", "post_logout_all"}
+MUST_CHANGE_ALLOWED = {"get_meta", "get_me", "post_logout", "post_pin", "post_password", "post_logout_all"}
 
 
 class App:
@@ -201,7 +222,9 @@ class App:
                     user, data = None, {"raw": body, "headers": headers}
                 else:
                     user = self._auth(headers, auth)
-                    if user and user["must_change_pin"] and auth is not None and name not in MUST_CHANGE_ALLOWED:
+                    if user and must_change(user) and auth is not None and name not in MUST_CHANGE_ALLOWED:
+                        if needs_password(user):
+                            raise ApiError(403, "Choose a new password first.", "password")
                         raise ApiError(403, "Choose a new PIN first.", "pin")
                     data = self._body(body) if method in ("POST", "PATCH", "PUT") else {}
                 result = getattr(self, name)(user, data, q, *match.groups())
@@ -261,8 +284,8 @@ class App:
     @staticmethod
     def user_view(u):
         out = {k: u[k] for k in ("id", "name", "phone", "village", "role", "radius_km")}
-        out.update(phone_verified=bool(u["phone_verified"]), must_change_pin=bool(u["must_change_pin"]),
-                   sms_alerts=bool(u["sms_alerts"]))
+        out.update(phone_verified=bool(u["phone_verified"]), must_change_pin=must_change(u),
+                   sms_alerts=bool(u["sms_alerts"]), secret="password" if needs_password(u) else "pin")
         return out
 
     # -- villages ---------------------------------------------------------
@@ -338,7 +361,8 @@ class App:
         out["villages"] = [self.village_view(v) for v in self.store.villages()]
         out["sms_enabled"] = self.sms.enabled
         out["demo_accounts"] = (
-            [{k: a[k] for k in ("name", "phone", "pin", "role", "village")} for a in DEMO_ACCOUNTS]
+            [{"pin": a.get("pin", ""), "password": a.get("password", ""), **{k: a[k] for k in ("name", "phone", "role", "village")}}
+             for a in DEMO_ACCOUNTS]
             if self.demo else []
         )
         return out
@@ -378,10 +402,15 @@ class App:
         now = self.clock()
         self._login_block(phone, now)
         found = self.store.user_by_phone(phone)
-        if not found or not verify_pin(str(data.get("pin") or ""), found["pin_hash"]):
+        # Forest officers send "password", everyone else "pin"; either is checked against the stored secret.
+        by_password = "password" in data
+        secret = passwords.normalize(data.get("password") if by_password else data.get("pin"))[:passwords.MAX_LEN * 4]
+        if not found or not secret or not verify_pin(secret, found["pin_hash"]):
             self.store.add_failed_login(phone, self.ip, now)
             if found is None or now % 50 == 0:
                 self.store.prune_failed_logins(now - 2 * domain.DAY_MS)
+            if by_password:
+                raise ApiError(401, "That phone number and password don't match.", "password")
             raise ApiError(401, "That phone number and PIN don't match.", "pin")
         if not found["active"]:
             raise ApiError(403, "This account is switched off. Contact the forest office.", "phone")
@@ -408,6 +437,8 @@ class App:
         exists = self.store.user_by_phone(phone)
         if purpose == "register" and exists:
             raise ApiError(409, "This number is already registered. Sign in instead.", "phone")
+        if exists and purpose == "reset" and needs_password(exists):
+            exists = None  # officers' passwords aren't reset by text (see post_reset)
         if purpose == "register" or exists:  # a reset for an unknown number sends nothing
             code = f"{secrets.randbelow(10**6):06d}"
             self.store.set_otp(phone, purpose, self._otp_hash(phone, purpose, code), now + OTP_TTL_MS)
@@ -450,6 +481,10 @@ class App:
             raise ApiError(409, "Text messages aren't set up on this server. Ask a forest officer to reset your PIN.")
         phone = normalize_phone(data.get("phone"))
         found = self.store.user_by_phone(phone)
+        if found and needs_password(found):
+            # A text message proves you hold the SIM, not that you are the officer: too weak for officer access.
+            raise ApiError(400, "Forest officer passwords can't be reset by text. Ask another forest officer, "
+                                "or the server's administrator (create-officer command).", "phone")
         if not found:
             raise ApiError(400, "That code has expired. Ask for a new one.", "code")
         self._check_otp(phone, "reset", data.get("code"))
@@ -471,18 +506,41 @@ class App:
         self.store.drop_sessions(user["id"], keep_token=user["_token"])
         return {"ok": True}
 
-    @route("POST", "/api/me/pin")
-    def post_pin(self, user, data, q):
-        if not verify_pin(str(data.get("old_pin") or ""), user["pin_hash"]):
+    def _check_current(self, user, value, field, message):
+        """The current PIN/password, with the same wrong-try limits as sign-in."""
+        if not verify_pin(passwords.normalize(value)[:passwords.MAX_LEN * 4], user["pin_hash"]):
             now = self.clock()
             self._login_block(user["phone"], now)
             self.store.add_failed_login(user["phone"], self.ip, now)
-            raise ApiError(400, "Your current PIN isn't right.", "old_pin")
+            raise ApiError(400, message, field)
+
+    @route("POST", "/api/me/pin")
+    def post_pin(self, user, data, q):
+        if needs_password(user):
+            raise ApiError(400, "Forest officers sign in with a password. Use Change password instead.", "pin")
+        self._check_current(user, data.get("old_pin"), "old_pin", "Your current PIN isn't right.")
         pin = _pin(data, "pin")
         if verify_pin(pin, user["pin_hash"]):
             raise ApiError(400, "Choose a PIN different from the old one.", "pin")
         self.store.set_pin(user["id"], pin)
         self.store.drop_sessions(user["id"], keep_token=user["_token"])
+        return self.user_view(self.store.user(user["id"]))
+
+    @route("POST", "/api/me/password")
+    def post_password(self, user, data, q):
+        """Forest officers: set or change the password (also the forced first one)."""
+        if not needs_password(user):
+            raise ApiError(400, "Only forest officers use a password. Change your PIN instead.", "password")
+        self._check_current(user, data.get("old_password"), "old_password",
+                            "Your current password isn't right." if user["secret_kind"] == "password" and not user["must_change_pin"]
+                            else "Your current PIN or temporary password isn't right.")
+        pw = _password(data, "password", user)
+        if verify_pin(pw, user["pin_hash"]):
+            raise ApiError(400, "Choose a password different from the old one.", "password")
+        self.store.set_pin(user["id"], pw, kind="password")
+        self.store.drop_sessions(user["id"], keep_token=user["_token"])
+        self.store.clear_failed_logins(user["phone"])
+        self.store.audit(user["id"], "password_set", user["phone"], self.clock())
         return self.user_view(self.store.user(user["id"]))
 
     @route("GET", "/api/me")
@@ -893,21 +951,36 @@ class App:
         self.store.update_user(target["id"], fields)
         if fields.get("active") == 0 or "role" in fields:
             self.store.drop_sessions(target["id"])
+        temp = {}
+        if "role" in fields and (fields["role"] == "officer") != (target["role"] == "officer"):
+            # Becoming (or stopping being) an officer changes PIN <-> password: hand over a temporary one.
+            temp = self._temp_secret(target, fields["role"])
         self.store.audit(user["id"], "user_update", f"{target['name']} ({target['phone']}): " + ", ".join(f"{k}={v}" for k, v in fields.items()), now)
-        return self.admin_user_view(self.store.search_users(target["phone"])[0], now)
+        return {**self.admin_user_view(self.store.search_users(target["phone"])[0], now), **temp}
+
+    def _temp_secret(self, target, role):
+        """Give `target` a temporary secret of the kind `role` signs in with; returns {temp_pin|temp_password: value}."""
+        if role == "officer":
+            temp, kind, key = passwords.temp_password(), "password", "temp_password"
+        else:
+            while True:
+                temp = f"{secrets.randbelow(10**6):06d}"
+                if len(set(temp)) > 2:
+                    break
+            kind, key = "pin", "temp_pin"
+        self.store.set_pin(target["id"], temp, must_change=True, kind=kind)
+        self.store.drop_sessions(target["id"])
+        self.store.clear_failed_logins(target["phone"])
+        return {key: temp}
 
     @route("POST", r"/api/users/(\d+)/reset-pin", auth="officer")
     def post_user_reset(self, user, data, q, uid):
+        """A temporary PIN, or for a forest officer a temporary password."""
         target = self._target(uid)
-        while True:
-            temp = f"{secrets.randbelow(10**6):06d}"
-            if len(set(temp)) > 2:
-                break
-        self.store.set_pin(target["id"], temp, must_change=True)
-        self.store.drop_sessions(target["id"])
-        self.store.clear_failed_logins(target["phone"])
-        self.store.audit(user["id"], "pin_reset", f"{target['name']} ({target['phone']})", self.clock())
-        return {"temp_pin": temp, "user": self.admin_user_view(self.store.search_users(target["phone"])[0], self.clock())}
+        out = self._temp_secret(target, target["role"])
+        self.store.audit(user["id"], "password_reset" if "temp_password" in out else "pin_reset",
+                         f"{target['name']} ({target['phone']})", self.clock())
+        return {**out, "user": self.admin_user_view(self.store.search_users(target["phone"])[0], self.clock())}
 
     @route("POST", r"/api/users/(\d+)/unlock", auth="officer")
     def post_user_unlock(self, user, data, q, uid):

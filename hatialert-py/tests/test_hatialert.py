@@ -42,17 +42,23 @@ class Client:
         status, ctype, text = self.app.handle(method, path, query, json.dumps(body) if body is not None else b"", headers)
         return status, (text if ctype.startswith("text/csv") else json.loads(text))
 
-    def login(self, phone, pin):
-        status, data = self.call("POST", "/api/auth/login", {"phone": phone, "pin": pin})
+    def login(self, phone, pin=None, password=None):
+        body = {"phone": phone, "password": password} if password is not None else {"phone": phone, "pin": pin}
+        status, data = self.call("POST", "/api/auth/login", body)
         assert status == 200, data
         self.token = data["token"]
         return data["user"]
 
 
+OFFICER_PASSWORD = "mango rain over doyang"  # the demo officer's (store.DEMO_ACCOUNTS)
+
+
 def as_role(app, role):
     c = Client(app)
-    c.login({"villager": "9000000001", "guard": "9000000002", "officer": "9000000003"}[role],
-            {"villager": "1111", "guard": "2222", "officer": "3333"}[role])
+    if role == "officer":
+        c.login("9000000003", password=OFFICER_PASSWORD)
+    else:
+        c.login({"villager": "9000000001", "guard": "9000000002"}[role], {"villager": "1111", "guard": "2222"}[role])
     return c
 
 
@@ -414,10 +420,11 @@ class PatternTests(unittest.TestCase):
         self.clock.t = ist_ms(2026, 1, 15, 12)
         self.store = Store(pin_iterations=1000)
         self.app = App(self.store, clock=self.clock)
-        for name, phone, role in (("V", "9100000001", "villager"), ("G", "9100000002", "guard"), ("O", "9100000003", "officer")):
+        for name, phone, role in (("V", "9100000001", "villager"), ("G", "9100000002", "guard")):
             self.store.create_user(name, phone, "Sanis", "4826", role)
+        self.store.create_user("O", "9100000003", "Sanis", OFFICER_PASSWORD, "officer", kind="password")
         self.off = Client(self.app)
-        self.off.login("9100000003", "4826")
+        self.off.login("9100000003", password=OFFICER_PASSWORD)
 
     def add(self, at, kind="sighting", village="Sanis", herd=1, cas=0, lat=None, lng=None, sample=0):
         v = domain.VILLAGE_BY_NAME[village]
@@ -685,9 +692,13 @@ class AdminTests(unittest.TestCase):
         me = self.app.store.user_by_phone("9000000003")["id"]
         self.assertEqual(self.off.call("PATCH", f"/api/users/{me}", {"role": "guard"})[0], 400)
         gid = self.app.store.user_by_phone("9000000002")["id"]
-        self.off.call("PATCH", f"/api/users/{gid}", {"role": "officer"})
-        g = as_role(self.app, "guard")  # now an officer
-        self.assertEqual(g.call("PATCH", f"/api/users/{me}", {"role": "villager"})[0], 200)
+        s, promoted = self.off.call("PATCH", f"/api/users/{gid}", {"role": "officer"})
+        g = Client(self.app)  # now an officer: a temporary password, then their own
+        g.login("9000000002", password=promoted["temp_password"])
+        self.assertEqual(g.call("POST", "/api/me/password", {"old_password": promoted["temp_password"], "password": "kettle by the paddy gate"})[0], 200)
+        s, demoted = g.call("PATCH", f"/api/users/{me}", {"role": "villager"})
+        self.assertEqual(s, 200)
+        self.assertRegex(demoted["temp_pin"], r"^\d{6}$")  # back to a PIN
         self.assertEqual(g.call("PATCH", f"/api/users/{gid}", {"active": False})[0], 400)  # self
 
     def test_status(self):
@@ -900,3 +911,94 @@ class OpsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OfficerPasswordTests(unittest.TestCase):
+    """Forest officers sign in with a password (hatialert/passwords.py); everyone else keeps a PIN."""
+
+    def setUp(self):
+        self.app, self.clock = make_app()
+        self.store = self.app.store
+
+    def test_demo_officer_signs_in_with_password_not_pin(self):
+        c = Client(self.app)
+        s, d = c.call("POST", "/api/auth/login", {"phone": "9000000003", "pin": "3333"})
+        self.assertEqual((s, d["field"]), (401, "pin"))
+        s, d = c.call("POST", "/api/auth/login", {"phone": "9000000003", "password": "wrong password here!"})
+        self.assertEqual((s, d["field"]), (401, "password"))
+        u = c.login("9000000003", password=OFFICER_PASSWORD)
+        self.assertEqual((u["secret"], u["must_change_pin"]), ("password", False))
+        self.assertEqual(as_role(self.app, "guard").call("GET", "/api/me")[1]["secret"], "pin")
+        meta = c.call("GET", "/api/meta")[1]["demo_accounts"]
+        self.assertEqual({a["role"]: (a["pin"], a["password"]) for a in meta},
+                         {"villager": ("1111", ""), "guard": ("2222", ""), "officer": ("", OFFICER_PASSWORD)})
+
+    def test_wrong_passwords_count_towards_the_same_lockout(self):
+        c = Client(self.app)
+        for _ in range(5):
+            c.call("POST", "/api/auth/login", {"phone": "9000000003", "password": "not the right one at all"})
+        s, d = c.call("POST", "/api/auth/login", {"phone": "9000000003", "password": OFFICER_PASSWORD})
+        self.assertEqual(s, 429)
+
+    def test_officer_still_on_a_pin_must_choose_a_password(self):
+        # e.g. an officer from before passwords: the PIN signs in, then only a password can be set
+        self.store.create_user("Old Officer", "9200000001", "Sanis", "4826", "officer")
+        c = Client(self.app)
+        u = c.login("9200000001", "4826")
+        self.assertEqual((u["must_change_pin"], u["secret"]), (True, "password"))
+        s, d = c.call("GET", "/api/stats")
+        self.assertEqual((s, d["field"]), (403, "password"))
+        self.assertEqual(c.call("POST", "/api/me/pin", {"old_pin": "4826", "pin": "583920"})[0], 400)
+        s, d = c.call("POST", "/api/me/password", {"old_password": "4826", "password": "short"})
+        self.assertEqual((s, d["field"]), (400, "password"))
+        s, d = c.call("POST", "/api/me/password", {"old_password": "4826", "password": "kettle by the paddy gate"})
+        self.assertEqual((s, d["must_change_pin"]), (200, False))
+        self.assertEqual(c.call("GET", "/api/stats")[0], 200)
+        self.assertEqual(Client(self.app).call("POST", "/api/auth/login", {"phone": "9200000001", "pin": "4826"})[0], 401)
+        self.assertEqual(self.store.audit_log()[0]["action"], "password_set")
+
+    def test_password_rules(self):
+        c = as_role(self.app, "officer")
+        for bad in ("too short", "aaaaaaaaaaaaaaaaaaaa", "qwertyuiopasdfghjkl", "123456789012345678",
+                    "call 9000000003 anytime", "Officer Kikon elephant forest", " " * 20, "x" * 129, 12345678901234567):
+            s, d = c.call("POST", "/api/me/password", {"old_password": OFFICER_PASSWORD, "password": bad})
+            self.assertEqual((s, d["field"]), (400, "password"), bad)
+        s, d = c.call("POST", "/api/me/password", {"old_password": OFFICER_PASSWORD, "password": OFFICER_PASSWORD})
+        self.assertEqual(d["error"], "Choose a password different from the old one.")
+        s, d = c.call("POST", "/api/me/password", {"old_password": "nope", "password": "kettle by the paddy gate"})
+        self.assertEqual((s, d["field"]), (400, "old_password"))
+        # spaces, symbols and other scripts are fine; full-width letters match their plain form (NFKC)
+        s, _ = c.call("POST", "/api/me/password", {"old_password": OFFICER_PASSWORD, "password": "ｂｒｉｄｇｅ over 3 dark streams"})
+        self.assertEqual(s, 200)
+        Client(self.app).login("9000000003", password="bridge over 3 dark streams")
+
+    def test_changing_password_signs_out_other_sessions(self):
+        a, b = as_role(self.app, "officer"), as_role(self.app, "officer")
+        self.assertEqual(a.call("POST", "/api/me/password", {"old_password": OFFICER_PASSWORD, "password": "kettle by the paddy gate"})[0], 200)
+        self.assertEqual(a.call("GET", "/api/me")[0], 200)
+        self.assertEqual(b.call("GET", "/api/me")[0], 401)
+
+    def test_non_officers_cannot_set_a_password(self):
+        s, d = as_role(self.app, "guard").call("POST", "/api/me/password", {"old_password": "2222", "password": "kettle by the paddy gate"})
+        self.assertEqual((s, d["field"]), (400, "password"))
+
+    def test_officer_reset_gives_a_temporary_password(self):
+        off = as_role(self.app, "officer")
+        other = self.store.create_user("Second Officer", "9200000002", "Sanis", "kettle by the paddy gate", "officer", kind="password")
+        s, d = off.call("POST", f"/api/users/{other['id']}/reset-pin")
+        self.assertEqual(s, 200)
+        self.assertNotIn("temp_pin", d)
+        self.assertRegex(d["temp_password"], r"^[a-z2-9]{4}(-[a-z2-9]{4}){3}$")
+        c = Client(self.app)
+        self.assertTrue(c.login("9200000002", password=d["temp_password"])["must_change_pin"])
+        self.assertEqual(self.store.audit_log()[0]["action"], "password_reset")
+
+    def test_no_text_message_reset_for_officers(self):
+        app, _ = sms_app()
+        c = Client(app)
+        self.assertEqual(c.call("POST", "/api/auth/otp", {"phone": "9000000003", "purpose": "reset"})[0], 200)
+        self.assertIsNone(app.store.one("SELECT 1 FROM outbox WHERE kind = 'otp' AND phone = '9000000003'"))  # nothing sent
+        self.assertEqual(c.call("POST", "/api/auth/otp", {"phone": "9000000001", "purpose": "reset"})[0], 200)
+        self.assertIsNotNone(last_code(app, "9000000001"))  # villagers still get one
+        s, d = c.call("POST", "/api/auth/reset", {"phone": "9000000003", "code": "000000", "pin": "582047"})
+        self.assertEqual((s, d["field"]), (400, "phone"))

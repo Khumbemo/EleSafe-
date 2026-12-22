@@ -1,4 +1,4 @@
-/* Sign in, sign up, forgotten PIN and choosing a new PIN. */
+/* Sign in, sign up, forgotten PIN, and choosing a new PIN (or, for forest officers, a password). */
 import { api, saveMe, signOutLocal } from "../api";
 import { type Child, h } from "../dom";
 import { langPicker } from "../i18n/translate";
@@ -17,7 +17,13 @@ export const field = (name: string | null, label: Child, ...control: Child[]): H
 export const pinInput = (id: string, autocomplete: string, extra: Record<string, string | boolean> = {}): HTMLInputElement =>
   h("input", { id, type: "password", inputmode: "numeric", maxlength: 6, autocomplete, ...extra });
 
+/** A password box: any characters, spaces included (forest officers). */
+export const passwordInput = (id: string, autocomplete: string): HTMLInputElement =>
+  h("input", { id, type: "password", autocomplete, autocapitalize: "off", spellcheck: false, maxlength: 512 });
+
 const pinsDiffer = () => new ApiErr(400, "The two PINs don't match.", "pin2");
+const passwordsDiffer = () => new ApiErr(400, "The two passwords don't match.", "password2");
+const PASSWORD_HINT = "At least 15 characters. Four or more unrelated words work well; spaces are fine.";
 
 export function signIn({ token, user }: Session): void {
   state.token = token; state.user = user;
@@ -32,20 +38,38 @@ export function viewLogin(): void {
   const demo = state.meta.demo_accounts;
   const phone = h("input", { id: "login-phone", type: "tel", inputmode: "numeric", autocomplete: "tel", placeholder: "98765 43210", required: true });
   const pin = h("input", { id: "login-pin", type: "password", inputmode: "numeric", autocomplete: "current-password", maxlength: 6, required: true });
+  // Forest officers sign in with a password; the PIN box has a number keypad, so they switch to this one.
+  const password = passwordInput("login-password", "current-password");
+  const pinField = field("pin", "PIN", pin), pwField = field("password", "Password", password);
+  const heading = h("h2", null, "Sign in");
+  const modeBtn = h("button", { type: "button", class: "linkbtn", id: "login-mode" });
+  const forgot = h("p", { class: "small muted" }, h("a", { href: "#/forgot" }, "Forgot your PIN?"));
+  let officer = false;
+  const setMode = (pw: boolean) => {
+    officer = pw;
+    pinField.hidden = pw; pwField.hidden = !pw; forgot.hidden = pw;
+    heading.textContent = pw ? "Forest officer sign-in" : "Sign in";
+    modeBtn.textContent = pw ? "Sign in with a PIN instead" : "Forest officer? Sign in with a password";
+    form.querySelectorAll("[data-errors], .field.bad").forEach((x) => { if (x.matches("[data-errors]")) x.replaceChildren(); else x.classList.remove("bad"); });
+  };
+  modeBtn.onclick = () => { setMode(!officer); (officer ? password : pin).focus(); };
   const submit = h("button", { class: "btn primary big", type: "submit" }, "Sign in");
   const form = h("form", { class: "card", id: "login", novalidate: true },
-    h("h2", null, "Sign in"),
+    heading,
     field("phone", "Mobile number", phone),
-    field("pin", "PIN", pin),
+    pinField, pwField,
     h("div", { "data-errors": true }),
     submit,
+    h("p", { class: "small muted" }, modeBtn),
     h("p", { class: "small muted" }, "New here? ", h("a", { href: "#/register" }, "Create an account")),
-    h("p", { class: "small muted" }, h("a", { href: "#/forgot" }, "Forgot your PIN?")));
+    forgot);
+  setMode(location.hash === "#/officer");
   form.onsubmit = async (e) => {
     e.preventDefault();
     submit.disabled = true;
     try {
-      signIn(await api<Session>("POST", "/api/auth/login", { phone: phone.value, pin: pin.value }));
+      const body = officer ? { phone: phone.value, password: password.value } : { phone: phone.value, pin: pin.value };
+      signIn(await api<Session>("POST", "/api/auth/login", body));
     } catch (err) { showErrors(form, asErr(err)); submit.disabled = false; }
   };
   authShell(
@@ -57,11 +81,18 @@ export function viewLogin(): void {
     demo.length > 0 && h("section", { class: "card" },
       h("div", { class: "stack" }, h("h2", null, "Try a demo account"), h("p", { class: "small muted" }, "Each role sees a different app. Tap one to fill in the form.")),
       h("div", { class: "demo" }, demo.map((d) => h("button", {
-        type: "button", "data-phone": d.phone, "data-pin": d.pin,
-        on: { click() { phone.value = d.phone; pin.value = d.pin; form.requestSubmit(); } },
+        type: "button", "data-phone": d.phone, "data-pin": d.pin || null,
+        on: {
+          click() {
+            phone.value = d.phone;
+            setMode(Boolean(d.password));
+            if (d.password) password.value = d.password; else pin.value = d.pin;
+            form.requestSubmit();
+          },
+        },
       },
       h("b", null, roleName[d.role]),
-      h("span", { class: "mono muted" }, `PIN ${d.pin}`),
+      h("span", { class: "mono muted" }, d.password ? "Password" : `PIN ${d.pin}`),
       h("span", { class: "small muted" }, `${d.name} · ${d.village}`),
       h("span", { class: "mono small muted" }, d.phone))))));
 }
@@ -118,7 +149,8 @@ export function viewForgot(): void {
   if (!state.meta.sms_enabled) {
     authShell(head, h("section", { class: "card" },
       h("p", null, "Ask a forest officer or forest guard to reset your PIN. They will give you a temporary PIN, and you choose a new one when you sign in."),
-      h("p", { class: "small muted" }, "Text-message codes aren't set up on this server yet.")));
+      h("p", { class: "small muted" }, "Text-message codes aren't set up on this server yet."),
+      officerForgot()));
     return;
   }
   const phone = h("input", { id: "fg-phone", type: "tel", inputmode: "numeric", autocomplete: "tel" });
@@ -149,8 +181,13 @@ export function viewForgot(): void {
     try { signIn(await api<Session>("POST", "/api/auth/reset", { phone: phone.value, code: code.value, pin: pin.value })); toast("New PIN saved"); }
     catch (err) { showErrors(form, asErr(err)); }
   };
-  authShell(head, form);
+  authShell(head, form, officerForgot());
 }
+
+/** Officer passwords are never reset by text message (a text proves the SIM, not the person). */
+const officerForgot = (): HTMLElement => h("section", { class: "card", id: "fg-officer" },
+  h("h2", null, "Forest officer password"),
+  h("p", { class: "small" }, "Another forest officer can give you a temporary password under Admin > People. If no other officer can, the server's administrator can run the create-officer command."));
 
 /** Change-PIN form (`temp`: after signing in with a temporary PIN). */
 export function pinForm(id: string, temp: boolean, done: () => void): HTMLFormElement {
@@ -177,10 +214,39 @@ export function pinForm(id: string, temp: boolean, done: () => void): HTMLFormEl
   return form;
 }
 
+/** Forest officers: choose or change the password (`temp`: the forced first one, after a PIN or a temporary password). */
+export function passwordForm(id: string, temp: boolean, done: () => void): HTMLFormElement {
+  const old = passwordInput(`${id}-old`, "current-password"), pw = passwordInput(`${id}-new`, "new-password"), pw2 = passwordInput(`${id}-new2`, "new-password");
+  const form: HTMLFormElement = h("form", { class: "card", id, novalidate: true },
+    h("h2", null, temp ? "Choose your password" : "Change password"),
+    temp && h("p", { class: "muted" }, "Forest officers sign in with a password, because officer accounts can change everyone's access. Choose one that only you know and that you don't use anywhere else."),
+    field("old_password", temp ? "Current PIN or temporary password" : "Current password", old),
+    field("password", "New password", pw, h("small", null, PASSWORD_HINT)),
+    field("password2", "Repeat new password", pw2),
+    h("label", { class: "switch small" }, h("input", {
+      type: "checkbox", id: `${id}-show`,
+      on: { change(e) { const t = (e.target as HTMLInputElement).checked ? "text" : "password"; old.type = pw.type = pw2.type = t; } },
+    }), "Show what I type"),
+    h("div", { "data-errors": true }),
+    h("div", null, h("button", { class: "btn primary", type: "submit" }, "Save password")));
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (pw.value !== pw2.value) return showErrors(form, passwordsDiffer());
+    try {
+      state.user = await api<User>("POST", "/api/me/password", { old_password: old.value, password: pw.value });
+      saveMe(state.user);
+      toast("Password saved");
+      done();
+    } catch (err) { showErrors(form, asErr(err)); }
+  };
+  return form;
+}
+
 export function viewNewPin(): void {
+  const done = () => { location.hash = "#/home"; nav.router(); };
   authShell(
     h("div", { class: "pagehead" }, h("div", { class: "row" }, mark(), h("b", { class: "label" }, "HatiAlert"))),
-    pinForm("np", true, () => { location.hash = "#/home"; nav.router(); }),
+    state.user?.secret === "password" ? passwordForm("npw", true, done) : pinForm("np", true, done),
     h("p", { class: "small muted" }, h("button", {
       type: "button", class: "linkbtn", id: "np-out",
       on: { async click() { try { await api("POST", "/api/auth/logout"); } catch { /* ok */ } signOutLocal(); nav.router(); } },

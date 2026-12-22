@@ -62,7 +62,7 @@ reported as skipped, not failed.
   `python -m hatialert --db <temp file> --port <free port>`, from `../hatialert-py`, with
   `HATIALERT_SMS_DEBUG=1` so the server prints texts (one-time codes included) to its log, where the test reads
   them as the browser tests do. It signs in with the demo
-  accounts (villager 9000000001/1111, guard 9000000002/2222, officer 9000000003/3333), lists cases, checks that
+  accounts (villager 9000000001/1111, guard 9000000002/2222, officer 9000000003 with the password "mango rain over doyang"), lists cases, checks that
   distances and directions worked out on the phone match the server's, files a report with a photo, resends it
   (same case comes back), has the guard verify and respond and the officer resolve, checks that a villager and a
   guard are refused the moves they may not make, signs out and checks the old token is refused. It then runs the
@@ -154,6 +154,11 @@ A real deployment should run the server behind HTTPS (see the Python README) and
 - **New PIN after a temporary one:** when the user signs in with a PIN an officer reset (`must_change_pin`),
   or the server answers "Choose a new PIN first." to any call, the app shows only "Choose your own PIN"
   (temporary PIN, new PIN twice) and a sign-out link until it is changed.
+- **Forest officer passwords:** officers sign in with a password ("Forest officer? Sign in with a password"
+  on the sign-in screen; the demo account's card fills it in). An officer still on a PIN, or with a temporary
+  password, gets "Choose your password" instead (at least 15 characters; the server checks the rules), and
+  Settings shows "Change password" for them. In Admin, resetting an officer or changing someone's role to or
+  from officer shows the temporary password (or PIN) once.
 - **Home:** an active warning for your village, open incidents within your alert radius with distance and
   compass direction (worked out on the phone with `core`, identical to the server's), and a native Canvas map on
   the UTM zone 46N km grid with villages (hollow when not verified), incidents by severity, the geodesic alert

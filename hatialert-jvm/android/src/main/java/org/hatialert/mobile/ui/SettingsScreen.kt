@@ -130,7 +130,7 @@ fun SettingsScreen(st: AppState, vm: AppViewModel) {
             HorizontalDivider()
         }
 
-        PinChangeForm(st, vm, temp = false)
+        if (st.user?.usesPassword == true) PasswordChangeForm(st, vm, temp = false) else PinChangeForm(st, vm, temp = false)
         HorizontalDivider()
 
         Text(tr("Signed-in devices"), style = MaterialTheme.typography.titleMedium)

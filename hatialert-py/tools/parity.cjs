@@ -11,6 +11,10 @@ const H = 3600000;
 // the first incident this scenario posts is number 84 (checked below).
 const NEW = 84;
 const login = (role, phone, pin) => ({ method: "POST", path: "/api/auth/login", body: { phone, pin }, login: role });
+// forest officers sign in with a password (hatialert/passwords.py)
+const OFFICER_PW = "mango rain over doyang";
+const loginPw = (role, phone, password) => ({ method: "POST", path: "/api/auth/login", body: { phone, password }, login: role });
+const setPw = (as, old_password, password) => ({ as, method: "POST", path: "/api/me/password", body: { old_password, password } });
 const b64 = (bytes) => Buffer.from(bytes).toString("base64");
 const JPEG = b64([0xff, 0xd8, 0xff, 0xe0, ...Array(60).fill(7)]);
 const PNG = b64([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...Array(30).fill(1)]);
@@ -39,7 +43,7 @@ const S = [
   { method: "GET", path: "/api/meta" },
   { method: "POST", path: "/api/severity", body: { type: "crop_raid", herd_size: 5 } },
   { method: "POST", path: "/api/severity", body: { type: "crop_raid", herd_size: "x" } },
-  login("v", "9000000001", "1111"), login("g", "+91 90000 00002", "2222"), login("o", "09000000003", "3333"),
+  login("v", "9000000001", "1111"), login("g", "+91 90000 00002", "2222"), loginPw("o", "09000000003", OFFICER_PW),
   { method: "POST", path: "/api/auth/login", body: { phone: "0091 9000000001", pin: "1111" } },
   { method: "POST", path: "/api/auth/login", body: { phone: "00919000000", pin: "1111" } },
   { method: "POST", path: "/api/auth/login", body: { phone: "9000000001", pin: "9999" } },
@@ -125,6 +129,23 @@ const S = [
   { method: "POST", path: "/api/auth/login", body: { phone: "9000000002", pin: "2222" } },
   { as: "v", method: "GET", path: "/api/me", advance: 31 * 24 * H },
   { as: "v", method: "GET", path: "/api/me" },
+  // officer passwords: PINs don't open officer access; rules on new passwords; other sessions end
+  login("m3", "9812345678", "6031"),
+  { as: "m3", method: "POST", path: "/api/me/password", body: { old_password: "6031", password: "kettle by the paddy gate" } },
+  { method: "POST", path: "/api/auth/login", body: { phone: "9000000003", pin: "3333" } },
+  { method: "POST", path: "/api/auth/login", body: { phone: "9000000003", password: "not the right one at all" } },
+  { method: "POST", path: "/api/auth/login", body: { phone: "9000000003", password: "" } },
+  loginPw("o3", "9000000003", OFFICER_PW),
+  loginPw("o5", "9000000003", OFFICER_PW),
+  { as: "o3", method: "POST", path: "/api/me/pin", body: { old_pin: "3333", pin: "5829" } },
+  ...["too short", "aaaaaaaaaaaaaaaaaaaa", "qwertyuiopasdfghjkl", "123456789012345678", "call 9000000003 anytime",
+    "Officer Kikon elephant forest", " ".repeat(20), "x".repeat(129), OFFICER_PW].map((pw) => setPw("o3", OFFICER_PW, pw)),
+  { as: "o3", method: "POST", path: "/api/me/password", body: { old_password: OFFICER_PW, password: 12345678901234567 } },
+  setPw("o3", "nope", "kettle by the paddy gate"),
+  setPw("o3", OFFICER_PW, "ｂｒｉｄｇｅ over 3 dark streams"),
+  { as: "o3", method: "GET", path: "/api/me" },
+  { as: "o5", method: "GET", path: "/api/me" },
+  loginPw("o4", "9000000003", "bridge over 3 dark streams"),
   // reports by SMS need the server's webhook secret; the preview has none, so both answer 404
   { method: "POST", path: "/api/sms/inbound", body: { from: "9811111111", text: "HATI Sanis 2" } },
   { method: "GET", path: "/api/nothing" },

@@ -8,7 +8,7 @@ import { applyTheme, currentTheme, THEMES } from "../theme";
 import type { User } from "../types";
 import { shell, showErrors, toast } from "../ui";
 import { asErr, roleName, store } from "../util";
-import { field, pinForm } from "./auth";
+import { field, passwordForm, pinForm } from "./auth";
 
 const askButton = () => h("button", { class: "btn", "data-ask": true }, "Sign out other devices");
 
@@ -57,7 +57,7 @@ export function viewMore(): void {
         h("label", { class: "switch" }, notifyOn, h("span", null, "Show alerts on this phone")),
         h("small", { class: "muted" }, "Works while HatiAlert is open or in the background. It can't wake a closed app, so keep text alerts on."),
       ]),
-    pinForm("cp", false, () => viewMore()),
+    me().secret === "password" ? passwordForm("cpw", false, () => viewMore()) : pinForm("cp", false, () => viewMore()),
     h("section", { class: "card" },
       h("h2", null, "Signed-in devices"),
       h("p", { class: "small muted" }, "Lost a phone, or signed in on someone else's? Sign out everywhere except here."),

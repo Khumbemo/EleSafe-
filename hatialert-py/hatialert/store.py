@@ -155,6 +155,7 @@ MIGRATIONS = [
     ("users", "must_change_pin", "INTEGER NOT NULL DEFAULT 0"),
     ("users", "active", "INTEGER NOT NULL DEFAULT 1"),
     ("users", "sms_alerts", "INTEGER NOT NULL DEFAULT 1"),
+    ("users", "secret_kind", "TEXT NOT NULL DEFAULT 'pin'"),  # 'pin' or 'password' (forest officers)
     ("sessions", "last_seen", "INTEGER NOT NULL DEFAULT 0"),
     ("incidents", "client_id", "TEXT"),
     ("incidents", "source", "TEXT NOT NULL DEFAULT 'app'"),  # 'app' or 'sms'
@@ -164,7 +165,8 @@ MIGRATIONS = [
 DEMO_ACCOUNTS = [
     {"name": "Yanbeni Ezung", "phone": "9000000001", "pin": "1111", "village": "Wozhuro", "role": "villager"},
     {"name": "Guard Renthung", "phone": "9000000002", "pin": "2222", "village": "Baghty", "role": "guard"},
-    {"name": "Officer Kikon", "phone": "9000000003", "pin": "3333", "village": "Wokha Town", "role": "officer"},
+    # Officers sign in with a password (see passwords.py); this one is public, demo only.
+    {"name": "Officer Kikon", "phone": "9000000003", "password": "mango rain over doyang", "village": "Wokha Town", "role": "officer"},
 ]
 
 
@@ -255,16 +257,21 @@ class Store:
         return out
 
     # -- users -----------------------------------------------------------
-    def create_user(self, name, phone, village, pin, role="villager", sample=0, at=None, phone_verified=0) -> dict:
+    def create_user(self, name, phone, village, pin, role="villager", sample=0, at=None, phone_verified=0,
+                    kind="pin", must_change=False) -> dict:
+        """`pin` is the sign-in secret: a PIN, or a password when kind='password'."""
         uid = self.run(
-            "INSERT INTO users (name, phone, village, role, pin_hash, sample, created_at, phone_verified) VALUES (?,?,?,?,?,?,?,?)",
-            (name, phone, village, role, hash_pin(pin, self.pin_iterations), sample, at or now_ms(), int(phone_verified)),
+            "INSERT INTO users (name, phone, village, role, pin_hash, sample, created_at, phone_verified, secret_kind, must_change_pin)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (name, phone, village, role, hash_pin(pin, self.pin_iterations), sample, at or now_ms(), int(phone_verified),
+             kind, int(must_change)),
         )
         return self.user(uid)
 
-    def set_pin(self, uid, pin, must_change=False):
-        self.run("UPDATE users SET pin_hash = ?, must_change_pin = ? WHERE id = ?",
-                 (hash_pin(pin, self.pin_iterations), int(must_change), uid))
+    def set_pin(self, uid, pin, must_change=False, kind="pin"):
+        """Store a new sign-in secret (kind 'pin' or 'password')."""
+        self.run("UPDATE users SET pin_hash = ?, must_change_pin = ?, secret_kind = ? WHERE id = ?",
+                 (hash_pin(pin, self.pin_iterations), int(must_change), kind, uid))
 
     def search_users(self, q="", role="", limit=100) -> list[dict]:
         where, args = ["1=1"], []
@@ -617,7 +624,8 @@ class Store:
         t = at or now_ms()
         H, D = domain.HOUR_MS, domain.DAY_MS
         users = {
-            a["role"]: self.create_user(a["name"], a["phone"], a["village"], a["pin"], a["role"], 1, t - 40 * D, phone_verified=1)
+            a["role"]: self.create_user(a["name"], a["phone"], a["village"], a.get("pin") or a["password"], a["role"], 1,
+                                        t - 40 * D, phone_verified=1, kind="password" if "password" in a else "pin")
             for a in DEMO_ACCOUNTS
         }
         vil, guard, officer = users["villager"]["id"], users["guard"]["id"], users["officer"]["id"]

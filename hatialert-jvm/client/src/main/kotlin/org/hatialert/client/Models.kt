@@ -19,7 +19,10 @@ data class User(
     @SerialName("phone_verified") val phoneVerified: Boolean = false,
     @SerialName("must_change_pin") val mustChangePin: Boolean = false,
     @SerialName("sms_alerts") val smsAlerts: Boolean = false,
+    /** What this person signs in with: "password" for forest officers, "pin" for everyone else. */
+    val secret: String = "pin",
 ) {
+    val usesPassword get() = secret == "password"
     val roleEnum get() = org.hatialert.core.Role.fromKey(role)
     val isStaff get() = roleEnum?.isStaff == true
 }
@@ -152,7 +155,15 @@ data class StatusInfo(val key: String, val label: String, val open: Boolean)
 data class ContactInfo(val name: String, val phone: String, val role: String, val placeholder: Boolean = false)
 
 @Serializable
-data class DemoAccount(val name: String, val phone: String, val pin: String, val role: String, val village: String)
+data class DemoAccount(
+    val name: String,
+    val phone: String,
+    /** "" for the officer, who has [password] instead. */
+    val pin: String = "",
+    val password: String = "",
+    val role: String,
+    val village: String,
+)
 
 @Serializable
 data class Meta(
@@ -206,7 +217,7 @@ data class NewIncident(
 internal data class StatusUpdate(val status: String? = null, val note: String = "")
 
 @Serializable
-internal data class Login(val phone: String, val pin: String)
+internal data class Login(val phone: String, val pin: String? = null, val password: String? = null)
 
 @Serializable
 internal data class OtpRequest(val phone: String, val purpose: String)
@@ -216,6 +227,9 @@ internal data class PinResetRequest(val phone: String, val code: String, val pin
 
 @Serializable
 internal data class PinChange(@SerialName("old_pin") val oldPin: String, val pin: String)
+
+@Serializable
+internal data class PasswordChange(@SerialName("old_password") val oldPassword: String, val password: String)
 
 @Serializable
 internal data class MarkMessages(val ids: List<Long>, val status: String)
@@ -297,15 +311,28 @@ data class AdminUser(
     @SerialName("last_seen") val lastSeen: Long? = null,
     @SerialName("failed_24h") val failed24h: Int = 0,
     val sample: Boolean = false,
-)
+    val secret: String = "pin",
+    /** Only in the answer to a role change to or from officer: what to hand over. */
+    @SerialName("temp_pin") val tempPin: String? = null,
+    @SerialName("temp_password") val tempPassword: String? = null,
+) {
+    val usesPassword get() = secret == "password"
+}
 
 /** PATCH /api/users/{id}: only the fields given are changed. */
 @Serializable
 data class UserPatch(val role: String? = null, val active: Boolean? = null, val village: String? = null)
 
-/** A temporary PIN made by an officer; shown once, the person must choose a new one on sign-in. */
+/**
+ * A temporary PIN made by an officer, or for a forest officer a temporary password (exactly one
+ * is set); shown once, the person must choose their own on sign-in.
+ */
 @Serializable
-data class PinReset(@SerialName("temp_pin") val tempPin: String, val user: AdminUser)
+data class PinReset(
+    @SerialName("temp_pin") val tempPin: String? = null,
+    @SerialName("temp_password") val tempPassword: String? = null,
+    val user: AdminUser,
+)
 
 // --- officer: villages -------------------------------------------------------------
 

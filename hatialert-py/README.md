@@ -39,10 +39,11 @@ docker compose up -d --build
 docker compose exec hatialert hatialert-entrypoint create-officer --phone 98XXXXXXXX --name "Full Name" --village "Wokha Town"
 ```
 
-`create-officer` makes an officer account with a temporary PIN that must be
-changed at the first sign-in (or promotes an existing account, keeping its
-PIN). It is how the first officer is made on a server started with
-`--no-demo`.
+`create-officer` makes an officer account with a temporary password that
+must be changed at the first sign-in (or makes an existing account an
+officer, again with a temporary password). It is how the first officer is
+made on a server started with `--no-demo`, and how an officer who is locked
+out gets back in.
 
 ### On phones and tablets
 
@@ -77,11 +78,14 @@ The home-screen icons in `hatialert/web/icons/` are rendered from the app mark b
 On first start it creates `hatialert.db` with three demo accounts and a month
 of **sample** incidents (an officer can remove them from the Home screen):
 
-| Role | Phone | PIN |
+| Role | Phone | PIN / password |
 |---|---|---|
-| Villager (Wozhuro) | 9000000001 | 1111 |
-| Forest guard (Baghty) | 9000000002 | 2222 |
-| Forest officer (Wokha Town) | 9000000003 | 3333 |
+| Villager (Wozhuro) | 9000000001 | PIN 1111 |
+| Forest guard (Baghty) | 9000000002 | PIN 2222 |
+| Forest officer (Wokha Town) | 9000000003 | password `mango rain over doyang` |
+
+Forest officers sign in with a password: tap "Forest officer? Sign in with
+a password" on the sign-in page (or open `#/officer`).
 
 ## What it does
 
@@ -165,6 +169,18 @@ of **sample** incidents (an officer can remove them from the Home screen):
   a texted code; without it, an officer resets it to a temporary PIN that
   must be changed at the next sign-in. With SMS set up, sign-up also needs
   a texted code; without it, new accounts show "Phone not verified".
+- **Officer passwords.** Officers can change anyone's role, reset PINs and
+  export every report, so they sign in with a password instead of a PIN
+  (`hatialert/passwords.py`, following NIST SP 800-63B-4 for a password used
+  on its own): at least 15 characters, up to 128, any characters including
+  spaces, no "must contain a symbol" rules, and predictable ones refused
+  (repeats, keyboard and number runs, your phone number, passwords made of
+  the app's name, your name or words like "forest"). Wrong passwords count
+  towards the same limits as wrong PINs. Making someone an officer (or no
+  longer one) or resetting an officer gives a temporary password (or PIN)
+  to hand over in person; officer passwords are never reset by text
+  message. An officer still on a PIN (from before this change) must choose
+  a password at their next sign-in before anything else.
 - **Admin for officers** (More › Admin): find people, change roles, switch
   accounts off, reset PINs, unlock; correct village positions, mark them
   checked with their source, add villages or import an official list as CSV
@@ -181,7 +197,8 @@ of **sample** incidents (an officer can remove them from the Home screen):
 ```
 hatialert/
   domain.py     villages, incident types, severity rules, geography (haversine, bearing)
-  security.py   PBKDF2-SHA256 PIN hashing, session tokens
+  security.py   PBKDF2-SHA256 PIN/password hashing, session tokens
+  passwords.py  officers' password rules and temporary passwords
   store.py      SQLite schema, queries, sample data
   api.py        JSON API, independent of HTTP (App.handle)
   sms.py        SMS sending (any HTTP provider) with retries
@@ -201,7 +218,7 @@ preview/        built preview: the app running in the browser with Pyodide (see 
 ## Tests
 
 ```sh
-python -m unittest             # 100 tests: rules, geography, UTM vs PROJ, map data, auth and lockout, sessions,
+python -m unittest             # 110 tests: rules, geography, UTM vs PROJ, map data, auth and lockout, sessions,
                                # PINs and codes, admin, villages, privacy, limits, SMS, backups, migrations, CSV,
                                # warning devices (incl. devices/simulate.py against a live server), SMS reports
 node tools/parity.cjs          # the preview's JS fallback answers 109 requests exactly like api.py
@@ -367,8 +384,8 @@ pyshp and contourpy for the build only):
   hardware yet; bench-test it first (`devices/README.md`).
 - **Make the first real officer:** start with `--no-demo` (the Docker setup in
   `deploy/` does) and run `python -m hatialert create-officer --phone … --name
-  … --village …` once; it prints a temporary PIN that must be changed at the
-  first sign-in. After that, officers manage roles in Admin › People. Never
+  … --village …` once; it prints a temporary password that must be changed
+  at the first sign-in. After that, officers manage roles in Admin › People. Never
   run a real server on a database that has the demo accounts.
 - Run it behind HTTPS when it's on a network (`deploy/`: Caddy with
   Let's Encrypt). Browsers only allow the live camera and microphone on HTTPS

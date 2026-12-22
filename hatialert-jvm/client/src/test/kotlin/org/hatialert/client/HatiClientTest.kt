@@ -31,6 +31,17 @@ class HatiClientTest {
     }
 
     @Test
+    fun officersSignInAndChangeWithAPassword() {
+        t.on("POST", "/api/auth/login", body = """{"token": "tok9", "user": {"id": 3, "name": "O", "phone": "9000000003", "village": "Wokha Town", "role": "officer", "secret": "password"}}""")
+        val s = c.loginWithPassword("9000000003", "mango rain over doyang ")
+        assertEquals("""{"phone":"9000000003","password":"mango rain over doyang "}""", t.bodyOf(), "sent as typed, no pin key")
+        assertEquals(true, s.user.usesPassword)
+        t.on("POST", "/api/me/password", body = """{"id": 3, "name": "O", "phone": "9000000003", "village": "Wokha Town", "role": "officer", "secret": "password"}""")
+        c.changePassword("mango rain over doyang", "kettle by the paddy gate")
+        assertEquals("""{"old_password":"mango rain over doyang","password":"kettle by the paddy gate"}""", t.bodyOf())
+    }
+
+    @Test
     fun logoutClearsTokenEvenWhenOffline() {
         c.token = "abc"
         t.offline = true

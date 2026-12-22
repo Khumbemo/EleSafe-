@@ -86,6 +86,12 @@ class NewEndpointsTest {
         t.on("POST", "/api/users/4/reset-pin", body = """{"temp_pin": "583920", "user": {"id": 4, "name": "Akum", "phone": "9876543210", "village": "Wozhuro", "role": "villager", "must_change_pin": true}}""")
         val r = c.resetUserPin(4)
         assertEquals("583920" to true, r.tempPin to r.user.mustChangePin)
+        // forest officers: a temporary password instead, and on a role change too
+        t.on("POST", "/api/users/3/reset-pin", body = """{"temp_password": "k7mp-x3qa-9fhr-t2wd", "user": {"id": 3, "name": "O", "phone": "9000000003", "village": "Wokha Town", "role": "officer", "secret": "password", "must_change_pin": true}}""")
+        val o = c.resetUserPin(3)
+        assertEquals(Triple(null, "k7mp-x3qa-9fhr-t2wd", true), Triple(o.tempPin, o.tempPassword, o.user.usesPassword))
+        t.on("PATCH", "/api/users/4", body = """{"id": 4, "name": "Akum", "phone": "9876543210", "village": "Wozhuro", "role": "officer", "secret": "password", "temp_password": "k7mp-x3qa-9fhr-t2wd"}""")
+        assertEquals("k7mp-x3qa-9fhr-t2wd", c.updateUser(4, UserPatch(role = "officer")).tempPassword)
 
         t.on("PATCH", "/api/villages/2", body = """{"id": 2, "name": "Wozhuro", "lat": 26.1, "lng": 94.2, "verified": true, "source": "GPS", "active": true}""")
         c.updateVillage(2, VillagePatch(lat = 26.1, verified = true, source = "GPS"))

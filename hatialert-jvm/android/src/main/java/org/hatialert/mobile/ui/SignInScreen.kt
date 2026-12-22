@@ -34,6 +34,9 @@ import org.hatialert.mobile.AppViewModel
 fun SignInScreen(st: AppState, vm: AppViewModel) {
     var phone by rememberSaveable { mutableStateOf(st.settings.lastPhone) }
     var pin by rememberSaveable { mutableStateOf("") }
+    // Forest officers sign in with a password (any characters) instead of a number-pad PIN.
+    var officer by rememberSaveable { mutableStateOf(false) }
+    var password by rememberSaveable { mutableStateOf("") }
     var editServer by rememberSaveable { mutableStateOf(false) }
     var server by rememberSaveable { mutableStateOf(st.settings.serverUrl) }
     var serverError by rememberSaveable { mutableStateOf<String?>(null) }
@@ -51,22 +54,41 @@ fun SignInScreen(st: AppState, vm: AppViewModel) {
             modifier = Modifier.fillMaxWidth(),
         )
         FieldError(st.fieldErrors, "phone")
-        OutlinedTextField(
-            value = pin, onValueChange = { v -> pin = v.filter { it.isDigit() }.take(6) },
-            label = { Text(tr("PIN")) }, singleLine = true,
-            isError = st.fieldErrors.containsKey("pin"),
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        FieldError(st.fieldErrors, "pin")
-        Button(onClick = { vm.act { signIn(phone, pin) } }, enabled = !st.isBusy, modifier = Modifier.fillMaxWidth()) {
+        if (officer) {
+            Text(tr("Forest officer sign-in"), style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = password, onValueChange = { password = it.take(512) },
+                label = { Text(tr("Password")) }, singleLine = true,
+                isError = st.fieldErrors.containsKey("password"),
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            FieldError(st.fieldErrors, "password")
+        } else {
+            OutlinedTextField(
+                value = pin, onValueChange = { v -> pin = v.filter { it.isDigit() }.take(6) },
+                label = { Text(tr("PIN")) }, singleLine = true,
+                isError = st.fieldErrors.containsKey("pin"),
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            FieldError(st.fieldErrors, "pin")
+        }
+        Button(
+            onClick = { vm.act { if (officer) signIn(phone, password, password = true) else signIn(phone, pin) } },
+            enabled = !st.isBusy, modifier = Modifier.fillMaxWidth(),
+        ) {
             Text(tr("Sign in"))
+        }
+        TextButton(onClick = { officer = !officer; vm.controller.clearFieldErrors() }) {
+            Text(tr(if (officer) "Sign in with a PIN instead" else "Forest officer? Sign in with a password"))
         }
         Row {
             TextButton(onClick = { open(vm, Screen.Register) }) { Text(tr("Create an account")) }
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = { open(vm, Screen.ForgotPin) }) { Text(tr("Forgot your PIN?")) }
+            if (!officer) TextButton(onClick = { open(vm, Screen.ForgotPin) }) { Text(tr("Forgot your PIN?")) }
         }
 
         val demo = st.meta?.demoAccounts.orEmpty()
@@ -74,10 +96,14 @@ fun SignInScreen(st: AppState, vm: AppViewModel) {
             Spacer(Modifier.height(4.dp))
             Text(tr("Demo accounts on this server (tap to fill in):"), style = MaterialTheme.typography.titleSmall)
             for (a in demo) {
-                Card(Modifier.fillMaxWidth().clickable { phone = a.phone; pin = a.pin }) {
+                Card(Modifier.fillMaxWidth().clickable {
+                    phone = a.phone
+                    officer = a.password.isNotEmpty()
+                    if (officer) password = a.password else pin = a.pin
+                }) {
                     Column(Modifier.padding(12.dp)) {
                         Text("${a.name} (${tr(roleLabel(a.role))}, ${a.village})", style = MaterialTheme.typography.bodyMedium)
-                        Text("${a.phone} / PIN ${a.pin}", style = MaterialTheme.typography.bodySmall)
+                        Text(if (a.password.isNotEmpty()) "${a.phone} / ${tr("Password")} ${a.password}" else "${a.phone} / PIN ${a.pin}", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
