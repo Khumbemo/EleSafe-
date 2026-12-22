@@ -28,7 +28,7 @@ data class AdminData(
     val query: String = "",
     /** "" for everyone, else a role key. */
     val role: String = "",
-    /** The temporary PIN just made; shown once, until the officer leaves the screen. */
+    /** The temporary PIN (or officer password) just made; shown once, until the officer leaves the screen. */
     val tempPin: PinReset? = null,
     val villages: List<AdminVillage> = emptyList(),
     /** After an import: which lines were skipped, or null. */
@@ -140,7 +140,14 @@ class AdminController internal constructor(private val app: AppController) {
         if (data.query == query && data.role == role) set { it.copy(people = list) }
     }
 
-    suspend fun setRole(id: Long, role: Role): Boolean = patchUser(id, UserPatch(role = role.key()), "Role saved")
+    /** Making someone an officer (or no longer one) gives a temporary password (or PIN), shown like a reset. */
+    suspend fun setRole(id: Long, role: Role): Boolean {
+        val u = app.call { app.api.updateUser(id, UserPatch(role = role.key())) } ?: return false
+        if (u.tempPin != null || u.tempPassword != null) set { it.copy(tempPin = PinReset(u.tempPin, u.tempPassword, u)) }
+        say("Role saved")
+        loadPeople()
+        return true
+    }
 
     suspend fun setActive(id: Long, on: Boolean): Boolean =
         patchUser(id, UserPatch(active = on), if (on) "Account switched on" else "Account switched off")

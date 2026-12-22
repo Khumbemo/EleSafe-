@@ -290,16 +290,19 @@ class AppController(
         openWanted()
     }
 
-    suspend fun signIn(phone: String, pin: String): Boolean {
+    /** Signs in with a PIN, or with [password] true a forest officer's password (sent exactly as typed). */
+    suspend fun signIn(phone: String, pin: String, password: Boolean = false): Boolean {
         val errors = buildMap {
             if (phone.isBlank()) put("phone", "Enter a 10-digit mobile number.")
-            if (pin.isBlank()) put("pin", "Enter your PIN.")
+            if (pin.isBlank()) put(if (password) "password" else "pin", if (password) "Enter your password." else "Enter your PIN.")
         }
         if (errors.isNotEmpty()) {
             _state.update { it.copy(fieldErrors = errors) }
             return false
         }
-        val session = call(fieldErrors = true) { client.login(phone.trim(), pin.trim()) } ?: return false
+        val session = call(fieldErrors = true) {
+            if (password) client.loginWithPassword(phone.trim(), pin) else client.login(phone.trim(), pin.trim())
+        } ?: return false
         signedIn(session, null)
         return true
     }
@@ -376,6 +379,25 @@ class AppController(
         val user = call(fieldErrors = true) { client.changePin(oldPin, pin) } ?: return false
         _state.update {
             it.copy(user = user, fieldErrors = emptyMap(), message = UiMessage("New PIN saved", false), screen = if (forced) Screen.Home else it.screen)
+        }
+        if (forced) {
+            loadMeta()
+            refreshHome()
+            openWanted()
+        }
+        return true
+    }
+
+    /** Forest officers: Settings > Change password, and the forced choice after a PIN or temporary password. */
+    suspend fun changePassword(old: String, password: String, password2: String): Boolean {
+        if (password != password2) {
+            _state.update { it.copy(fieldErrors = mapOf("password2" to PASSWORDS_DIFFER)) }
+            return false
+        }
+        val forced = _state.value.screen == Screen.NewPin
+        val user = call(fieldErrors = true) { client.changePassword(old, password) } ?: return false
+        _state.update {
+            it.copy(user = user, fieldErrors = emptyMap(), message = UiMessage("Password saved", false), screen = if (forced) Screen.Home else it.screen)
         }
         if (forced) {
             loadMeta()
@@ -692,8 +714,8 @@ class AppController(
         } catch (e: ApiException) {
             if (e.isUnauthorized && _state.value.user != null) {
                 signedOut(UiMessage(e.message ?: "Sign in again.", true))
-            } else if (e.isForbidden && e.field == "pin" && _state.value.user != null) {
-                // "Choose a new PIN first." (an officer reset this PIN while the app was open)
+            } else if (e.isForbidden && (e.field == "pin" || e.field == "password") && _state.value.user != null) {
+                // "Choose a new PIN first." / "...password first." (reset while the app was open)
                 _state.update {
                     it.copy(user = it.user?.copy(mustChangePin = true), screen = Screen.NewPin, message = UiMessage(e.message ?: "Choose a new PIN first.", true))
                 }
@@ -720,6 +742,7 @@ class AppController(
 
         /** The web app's message when the two PIN boxes differ. */
         const val PINS_DIFFER = "The two PINs don't match."
+        const val PASSWORDS_DIFFER = "The two passwords don't match."
 
         /** The web app's wording for its notification switch. */
         const val NOTIFY_ON = "Alerts will show on this phone"

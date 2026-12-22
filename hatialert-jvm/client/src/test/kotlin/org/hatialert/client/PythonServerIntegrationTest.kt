@@ -50,6 +50,8 @@ import org.junit.jupiter.api.TestMethodOrder
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 class PythonServerIntegrationTest {
+    /** The demo officer's password (store.DEMO_ACCOUNTS); officers sign in with a password, not a PIN. */
+    private val OFFICER_PASSWORD = "mango rain over doyang"
     private var server: Process? = null
     private lateinit var base: String
     private lateinit var dir: File
@@ -211,7 +213,7 @@ class PythonServerIntegrationTest {
         guard.logout()
 
         val officer = client()
-        officer.login("9000000003", "3333")
+        officer.loginWithPassword("9000000003", OFFICER_PASSWORD)
         val done = officer.updateStatus(reportId, "resolved", "Herd moved back to the forest")
         assertEquals(listOf("reported", "verified", "responded", "resolved"), done.events!!.map { it.status })
         assertEquals(false, done.open)
@@ -379,23 +381,24 @@ class PythonServerIntegrationTest {
     @Order(9)
     fun officerResetForcesANewPin() = runBlocking {
         val officer = client()
-        officer.login("9000000003", "3333")
+        officer.loginWithPassword("9000000003", OFFICER_PASSWORD)
         val akum = officer.users(q = "Akum").single()
         val reset = officer.resetUserPin(akum.id)
-        assertTrue(Regex("\\d{6}").matches(reset.tempPin), reset.tempPin)
+        val temp = assertNotNull(reset.tempPin)
+        assertTrue(Regex("\\d{6}").matches(temp), temp)
         assertTrue(reset.user.mustChangePin)
 
         val raw = client()
-        assertTrue(raw.login(newPhone, reset.tempPin).user.mustChangePin)
+        assertTrue(raw.login(newPhone, temp).user.mustChangePin)
         val blocked = assertFailsWith<ApiException> { raw.overview() }
         assertEquals(Triple(403, "pin", "Choose a new PIN first."), Triple(blocked.status, blocked.field, blocked.message))
 
         val app = AppController(MemorySettingsStore(Settings(serverUrl = base)), Dispatchers.IO)
-        assertTrue(app.signIn(newPhone, reset.tempPin))
+        assertTrue(app.signIn(newPhone, temp))
         assertEquals(Screen.NewPin, app.state.value.screen)
         app.navigate(Screen.Cases)
         assertEquals(Screen.NewPin, app.state.value.screen, "nothing else until a new PIN is chosen")
-        assertTrue(app.changePin(reset.tempPin, "640913", "640913"), app.state.value.message?.text)
+        assertTrue(app.changePin(temp, "640913", "640913"), app.state.value.message?.text)
         newPin = "640913"
         assertEquals(Screen.Home, app.state.value.screen)
         assertEquals(false, app.state.value.user!!.mustChangePin)
@@ -506,7 +509,7 @@ class PythonServerIntegrationTest {
     @Order(12)
     fun officerAdmin() = runBlocking {
         val o = client()
-        o.login("9000000003", "3333")
+        o.loginWithPassword("9000000003", OFFICER_PASSWORD)
         val people = o.users()
         assertTrue(people.map { it.phone }.containsAll(listOf("9000000001", "9000000002", "9000000003", newPhone)))
         assertEquals(listOf("9000000002"), o.users(role = "guard").map { it.phone })
@@ -556,7 +559,7 @@ class PythonServerIntegrationTest {
 
         // The same through the app layer.
         val app = AppController(MemorySettingsStore(Settings(serverUrl = base)), Dispatchers.IO)
-        assertTrue(app.signIn("9000000003", "3333"))
+        assertTrue(app.signIn("9000000003", OFFICER_PASSWORD, password = true))
         for (section in AdminSection.entries) {
             app.navigate(Screen.Admin(section))
             app.admin.load(section)
@@ -654,7 +657,7 @@ class PythonServerIntegrationTest {
             guard.signOut()
 
             val officer = AppController(MemorySettingsStore(Settings(serverUrl = url)), Dispatchers.IO)
-            assertTrue(officer.signIn("9000000003", "3333"))
+            assertTrue(officer.signIn("9000000003", OFFICER_PASSWORD, password = true))
             officer.admin.loadOutbox()
             val box = officer.state.value.admin.outbox!!
             assertEquals("manual", box.mode)
@@ -674,6 +677,52 @@ class PythonServerIntegrationTest {
      * guard's warning to the villager's village gives exactly one notification, the next check
      * none; a warning for another village, an information message and an all-clear give none.
      */
+    /** Officer passwords: the PIN no longer opens officer access; promotion hands over a temporary password. */
+    @Test
+    @Order(16)
+    fun officerPasswords() = runBlocking {
+        // (the JDK's HttpURLConnection drops a 401's body in streaming mode, so only the status is checked)
+        assertEquals(401, assertFailsWith<ApiException> { client().login("9000000003", "3333") }.status)
+        val officer = client()
+        val me = officer.loginWithPassword("9000000003", OFFICER_PASSWORD).user
+        assertTrue(me.usesPassword && !me.mustChangePin)
+        assertEquals(400, assertFailsWith<ApiException> { officer.changePin("3333", "583920") }.status)
+        assertEquals("", officer.meta().demoAccounts.single { it.role == "officer" }.pin)
+
+        // a new villager is made an officer: a temporary password, then their own
+        val phone = "9811122233"
+        val reg = client()
+        reg.requestCode(phone, "register")
+        reg.register("Imchen Lotha", phone, "Sanis", "582047", codeFor(phone, 1))
+        val id = officer.users(q = phone).single().id
+        val promoted = officer.updateUser(id, UserPatch(role = "officer"))
+        val temp = assertNotNull(promoted.tempPassword)
+        assertTrue(Regex("[a-z2-9]{4}(-[a-z2-9]{4}){3}").matches(temp), temp)
+        assertFailsWith<ApiException> { client().login(phone, "582047") }
+
+        val app = AppController(MemorySettingsStore(Settings(serverUrl = base)), Dispatchers.IO)
+        assertTrue(app.signIn(phone, temp, password = true))
+        assertEquals(Screen.NewPin, app.state.value.screen)
+        assertTrue(app.state.value.user!!.usesPassword)
+        assertTrue(!app.changePassword(temp, "too short", "too short"))
+        assertEquals("Use at least 15 characters. Four or more unrelated words work well.", app.state.value.fieldErrors["password"])
+        assertTrue(!app.changePassword(temp, "kettle by the paddy gate", "kettle by the paddy gat"))
+        assertEquals("The two passwords don't match.", app.state.value.fieldErrors["password2"])
+        assertTrue(app.changePassword(temp, "kettle by the paddy gate", "kettle by the paddy gate"), app.state.value.message?.text)
+        assertEquals(Screen.Home, app.state.value.screen)
+        app.signOut()
+        assertTrue(client().loginWithPassword(phone, "kettle by the paddy gate").user.usesPassword)
+
+        // an officer's reset gives a temporary password; going back to villager gives a temporary PIN
+        val reset = officer.resetUserPin(id)
+        assertEquals(null, reset.tempPin)
+        assertNotNull(reset.tempPassword)
+        val demoted = officer.updateUser(id, UserPatch(role = "villager"))
+        assertTrue(Regex("\\d{6}").matches(assertNotNull(demoted.tempPin)))
+        assertTrue(client().login(phone, demoted.tempPin).user.mustChangePin)
+        officer.logout()
+    }
+
     @Test
     @Order(15)
     fun warningNotificationsAreShownOnce() {

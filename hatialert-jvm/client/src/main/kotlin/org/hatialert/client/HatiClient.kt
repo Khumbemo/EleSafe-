@@ -36,9 +36,16 @@ class HatiClient(
 
     // --- auth ---------------------------------------------------------------
 
-    /** Signs in and keeps the session token for later calls. */
+    /** Signs in with a PIN and keeps the session token for later calls. */
     fun login(phone: String, pin: String): Session {
-        val s: Session = send("POST", "/api/auth/login", Login(phone, pin))
+        val s: Session = send("POST", "/api/auth/login", Login(phone, pin = pin))
+        token = s.token
+        return s
+    }
+
+    /** Forest officers sign in with a password instead of a PIN. */
+    fun loginWithPassword(phone: String, password: String): Session {
+        val s: Session = send("POST", "/api/auth/login", Login(phone, password = password))
         token = s.token
         return s
     }
@@ -65,6 +72,12 @@ class HatiClient(
 
     /** Changes the PIN (also the forced change after an officer reset); other sessions end, this one stays. */
     fun changePin(oldPin: String, pin: String): User = send("POST", "/api/me/pin", PinChange(oldPin, pin))
+
+    /**
+     * Forest officers: sets the password (at least 15 characters; also the forced first one, where
+     * [old] is the old PIN or a temporary password). Other sessions end, this one stays.
+     */
+    fun changePassword(old: String, password: String): User = send("POST", "/api/me/password", PasswordChange(old, password))
 
     /** Signs out every other phone and browser of this account; this session stays. */
     fun logoutAll() {
@@ -151,7 +164,7 @@ class HatiClient(
 
     fun updateUser(id: Long, patch: UserPatch): AdminUser = send("PATCH", "/api/users/$id", patch)
 
-    /** Gives the person a temporary PIN (signs them out everywhere; they must choose a new PIN). */
+    /** Gives the person a temporary PIN, or an officer a temporary password (signs them out everywhere; they must choose their own). */
     fun resetUserPin(id: Long): PinReset = send("POST", "/api/users/$id/reset-pin", JsonObject(emptyMap()))
 
     /** Clears the wrong-PIN count that locks a number out. */

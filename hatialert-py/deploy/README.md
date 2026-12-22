@@ -98,11 +98,15 @@ sudo docker compose exec hatialert hatialert-entrypoint create-officer \
   --phone 98XXXXXXXX --name "Full Name" --village "Wokha Town"
 ```
 
-It prints a **temporary PIN**. Sign in with the phone number and that PIN; the
-app then makes you choose your own PIN before anything else. The village must
-be one of the villages in the database (the error message lists them). If the
+It prints a **temporary password**. On the sign-in page tap "Forest officer?
+Sign in with a password", sign in with the phone number and that password;
+the app then makes you choose your own password (at least 15 characters; a
+few unrelated words work well) before anything else. The village must be one
+of the villages in the database (the error message lists them). If the
 number already has an account (someone registered in the app), the command
-makes that account an officer and leaves its PIN alone.
+makes that account an officer with a temporary password. Run it again for an
+officer who has forgotten their password or is locked out: officer
+passwords are never reset by text message.
 
 From then on, officers manage everyone else in the app (More > Admin > People:
 roles, PIN resets, switching accounts off). Every use of the command is written
@@ -432,7 +436,7 @@ Mirrors "Before real use" in `../README.md`.
 - [ ] HTTPS works at the real domain; `docker compose ps` says healthy.
 - [ ] Started without demo data (`HATIALERT_DEMO=0`, fresh data volume). The
       demo numbers 9000000001-3 must not exist in More > Admin > People.
-- [ ] First officer created with `create-officer`, signed in, own PIN chosen.
+- [ ] First officer created with `create-officer`, signed in, own password chosen.
 - [ ] **Village coordinates** checked: only Wokha Town is verified. Correct the
       others in Admin > Villages or import an official list (CSV
       `name,lat,lng,source`).

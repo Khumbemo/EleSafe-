@@ -247,9 +247,16 @@ private fun PeopleSection(st: AppState, vm: AppViewModel) {
     a.tempPin?.let { r ->
         Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = argb(LocalPalette.current.medSoft))) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("${tr("Temporary PIN for")} ${r.user.name}", fontWeight = FontWeight.Bold)
-                Text(r.tempPin, fontFamily = FontFamily.Monospace, fontSize = 36.sp, fontWeight = FontWeight.Bold)
-                Text(tr("Tell them in person or by phone call. They must choose a new PIN when they sign in. It isn't shown again."))
+                val tempPassword = r.tempPassword // a local: no smart cast across modules
+                if (tempPassword != null) {
+                    Text("${tr("Temporary password for")} ${r.user.name}", fontWeight = FontWeight.Bold)
+                    Text(tempPassword, fontFamily = FontFamily.Monospace, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(tr("Tell them in person or by phone call. They sign in under 'Forest officer? Sign in with a password' and must then choose their own password. It isn't shown again."))
+                } else {
+                    Text("${tr("Temporary PIN for")} ${r.user.name}", fontWeight = FontWeight.Bold)
+                    Text(r.tempPin.orEmpty(), fontFamily = FontFamily.Monospace, fontSize = 36.sp, fontWeight = FontWeight.Bold)
+                    Text(tr("Tell them in person or by phone call. They must choose a new PIN when they sign in. It isn't shown again."))
+                }
                 TextButton(onClick = { vm.controller.admin.dismissTempPin() }) { Text(tr("Done")) }
             }
         }
@@ -304,8 +311,9 @@ private fun PersonCard(st: AppState, vm: AppViewModel, u: AdminUser) {
                     }
                 }
                 OutlinedButton(onClick = {
-                    confirm = "Give ${u.name} a temporary PIN? They are signed out everywhere and must choose a new PIN when they sign in." to { admin.resetPin(u.id) }
-                }, enabled = !st.isBusy) { Text(tr("Reset PIN")) }
+                    confirm = (if (u.usesPassword) "Give ${u.name} a temporary password? They are signed out everywhere and must choose a new password when they sign in."
+                    else "Give ${u.name} a temporary PIN? They are signed out everywhere and must choose a new PIN when they sign in.") to { admin.resetPin(u.id) }
+                }, enabled = !st.isBusy) { Text(tr(if (u.usesPassword) "Reset password" else "Reset PIN")) }
                 if (u.failed24h > 0) OutlinedButton(onClick = { vm.act { admin.unlock(u.id) } }, enabled = !st.isBusy) { Text(tr("Unlock")) }
                 OutlinedButton(onClick = {
                     if (u.active) {

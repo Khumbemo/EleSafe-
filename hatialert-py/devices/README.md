@@ -54,7 +54,7 @@ the app, and an app sign-in can't be used as a device key.
 ```sh
 cd hatialert-py
 python -m hatialert                       # demo server on http://127.0.0.1:8000
-# sign in as the demo officer (9000000003 / 3333), More › Admin › Devices › Add a device, copy the key
+# sign in as the demo officer (9000000003, password "mango rain over doyang"), More › Admin › Devices › Add a device, copy the key
 python devices/simulate.py --url http://127.0.0.1:8000 --token hd_...
 #   quiet Sanis
 # send an Elephant warning to that village in the app:

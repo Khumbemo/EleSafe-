@@ -180,11 +180,40 @@ fun PinChangeForm(st: AppState, vm: AppViewModel, temp: Boolean) {
     }
 }
 
-/** Shown instead of the app while the server wants a new PIN first. */
+/**
+ * Forest officers: Change password (Settings) or, with [temp], the forced choice after a PIN or a
+ * temporary password (auth.ts passwordForm). At least 15 characters; the server checks the rules.
+ */
+@Composable
+fun PasswordChangeForm(st: AppState, vm: AppViewModel, temp: Boolean) {
+    var old by rememberSaveable { mutableStateOf("") }
+    var pw by rememberSaveable { mutableStateOf("") }
+    var pw2 by rememberSaveable { mutableStateOf("") }
+    val keyboard = KeyboardType.Password
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(tr(if (temp) "Choose your password" else "Change password"), style = MaterialTheme.typography.titleMedium)
+        if (temp) Text(tr("Forest officers sign in with a password, because officer accounts can change everyone's access. Choose one that only you know and that you don't use anywhere else."))
+        FormField(st, "old_password", if (temp) "Current PIN or temporary password" else "Current password", old, { old = it.take(512) }, keyboard, secret = true)
+        FormField(st, "password", "New password", pw, { pw = it.take(512) }, keyboard, secret = true,
+            hint = "At least 15 characters. Four or more unrelated words work well; spaces are fine.")
+        FormField(st, "password2", "Repeat new password", pw2, { pw2 = it.take(512) }, keyboard, secret = true)
+        Button(onClick = {
+            vm.act {
+                if (changePassword(old, pw, pw2)) {
+                    old = ""
+                    pw = ""
+                    pw2 = ""
+                }
+            }
+        }, enabled = !st.isBusy) { Text(tr("Save password")) }
+    }
+}
+
+/** Shown instead of the app while the server wants a new PIN (or, for an officer, a password) first. */
 @Composable
 fun NewPinScreen(st: AppState, vm: AppViewModel) {
     Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        PinChangeForm(st, vm, temp = true)
+        if (st.user?.usesPassword == true) PasswordChangeForm(st, vm, temp = true) else PinChangeForm(st, vm, temp = true)
         TextButton(onClick = { vm.act { signOut() } }) { Text(tr("Sign out")) }
     }
 }

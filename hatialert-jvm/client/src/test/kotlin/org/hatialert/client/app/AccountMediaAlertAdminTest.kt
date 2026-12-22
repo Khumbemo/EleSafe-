@@ -277,7 +277,7 @@ class AccountMediaAlertAdminTest {
     @Test
     fun officerPeopleAndTemporaryPin() = runBlocking {
         t.on("POST", "/api/auth/login", body = """{"token": "tok", "user": $officer}""")
-        app.signIn("9000000003", "3333")
+        app.signIn("9000000003", "mango rain over doyang", password = true)
         app.navigate(Screen.Admin(AdminSection.PEOPLE))
         assertEquals(Screen.Admin(AdminSection.PEOPLE), app.state.value.screen)
         val person = """{"id": 4, "name": "Akum", "phone": "9876543210", "village": "Wozhuro", "role": "villager", "failed_24h": 3}"""
@@ -304,7 +304,7 @@ class AccountMediaAlertAdminTest {
     @Test
     fun villageFormChecksBeforeSending() = runBlocking {
         t.on("POST", "/api/auth/login", body = """{"token": "tok", "user": $officer}""")
-        app.signIn("9000000003", "3333")
+        app.signIn("9000000003", "mango rain over doyang", password = true)
         val before = t.requests.size
         assertFalse(app.admin.addVillage(VillageForm(name = "L", lat = "", lng = "99", verified = true)))
         assertEquals(
@@ -338,7 +338,7 @@ class AccountMediaAlertAdminTest {
     @Test
     fun markingTextsSentSendsOnlyTheHandSentOnes() = runBlocking {
         t.on("POST", "/api/auth/login", body = """{"token": "tok", "user": $officer}""")
-        app.signIn("9000000003", "3333")
+        app.signIn("9000000003", "mango rain over doyang", password = true)
         val batch = OutboxBatch(
             1, "warning",
             recipients = listOf(OutboxRecipient(10, phone = "9000000001", status = "manual"), OutboxRecipient(11, phone = "9000000004", status = "sent")),
