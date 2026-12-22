@@ -40,6 +40,8 @@ const S = [
   { method: "POST", path: "/api/severity", body: { type: "crop_raid", herd_size: 5 } },
   { method: "POST", path: "/api/severity", body: { type: "crop_raid", herd_size: "x" } },
   login("v", "9000000001", "1111"), login("g", "+91 90000 00002", "2222"), login("o", "09000000003", "3333"),
+  { method: "POST", path: "/api/auth/login", body: { phone: "0091 9000000001", pin: "1111" } },
+  { method: "POST", path: "/api/auth/login", body: { phone: "00919000000", pin: "1111" } },
   { method: "POST", path: "/api/auth/login", body: { phone: "9000000001", pin: "9999" } },
   { method: "POST", path: "/api/auth/login", body: { phone: "123", pin: "1" } },
   { as: "v", method: "GET", path: "/api/me" },

@@ -118,6 +118,7 @@ function createFallbackEngine(SEED, opts = {}) {
   }
   function phone(raw) {
     let d = String(raw || "").replace(/\D/g, "");
+    if (d.length === 14 && d.startsWith("0091")) d = d.slice(2); // same as api.normalize_phone
     if (d.length === 12 && d.startsWith("91")) d = d.slice(2);
     if (d.length === 11 && d.startsWith("0")) d = d.slice(1);
     if (!/^[6-9]\d{9}$/.test(d)) throw new E(400, "Enter a 10-digit mobile number.", "phone");
